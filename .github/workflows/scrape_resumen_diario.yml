@@ -1,10 +1,8 @@
 name: Scrape Resumen Diario SCVS
 
 on:
-  # Ejecutar manualmente desde GitHub
   workflow_dispatch:
-
-  # Programado: Lunes a Viernes a las 05:00 UTC (12:00 AM medianoche Ecuador)
+  # Lunes a Viernes a las 05:00 UTC (12:00 AM medianoche Ecuador)
   schedule:
     - cron: "0 5 * * 1-5"
 
@@ -31,10 +29,14 @@ jobs:
       - name: Ejecutar scraping Resumen Diario
         run: python Scripts/01_scrape_resumen_diario.py
 
-      - name: Subir datos descargados
+      - name: Consolidar archivos descargados
+        run: python Scripts/03_consolidar_resumen_diario.py
+
+      - name: Subir datos y consolidado
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: resumen-diario-${{ github.run_number }}
-          path: BDD Final/resumen_diario/
+          path: |
+            BDD Final/resumen_diario/*.xlsx
           retention-days: 30
