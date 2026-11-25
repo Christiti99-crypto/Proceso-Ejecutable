@@ -1,0 +1,40 @@
+name: Scrape Resumen Diario SCVS
+
+on:
+  # Ejecutar manualmente desde GitHub
+  workflow_dispatch:
+
+  # Programado: Lunes a Viernes a las 11:00 UTC (6:00 AM Ecuador)
+  # schedule:
+  #   - cron: "0 11 * * 1-5"
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
+      - name: Crear directorios de datos
+        run: mkdir -p "BDD Final/resumen_diario" "BDD Final/debug"
+
+      - name: Ejecutar scraping Resumen Diario
+        run: python Scripts/01_scrape_resumen_diario.py
+
+      - name: Subir datos descargados
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resumen-diario-${{ github.run_number }}
+          path: BDD Final/resumen_diario/
+          retention-days: 30
