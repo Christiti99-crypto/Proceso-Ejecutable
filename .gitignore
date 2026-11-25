@@ -1,0 +1,17 @@
+# Datos descargados
+BDD Final/
+*.xlsx
+*.csv
+*.csv.gz
+
+# R
+.Rproj.user/
+.RData
+.Rhistory
+*.Rproj
+
+# Python
+__pycache__/
+*.pyc
+.env
+venv/

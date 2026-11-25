@@ -1,0 +1,12 @@
+{
+  "_comentario": "EJEMPLO. Copiar como sri_ir_request.json y reemplazar con la peticion REAL capturada en el navegador (F12 > Red). Poner {RUC} donde va el numero de RUC.",
+  "method": "GET",
+  "url": "https://srienlinea.sri.gob.ec/RUTA-REAL-CAPTURADA/{RUC}",
+  "params": {},
+  "headers": {
+    "Accept": "application/json, text/plain, */*",
+    "Referer": "https://srienlinea.sri.gob.ec/"
+  },
+  "data": null,
+  "json": null
+}
