@@ -9,7 +9,7 @@ on:
 jobs:
   scrape:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
 
     steps:
       - name: Checkout repositorio
@@ -30,6 +30,7 @@ jobs:
         run: python Scripts/01_scrape_resumen_diario.py
 
       - name: Consolidar archivos descargados
+        if: always()
         run: python Scripts/03_consolidar_resumen_diario.py
 
       - name: Subir datos y consolidado
