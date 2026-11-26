@@ -2,3 +2,5 @@ requests
 beautifulsoup4
 openpyxl
 xlsxwriter
+numpy
+pandas
