@@ -6,6 +6,10 @@ on:
     workflows: ["01 - Scrape Resumen Diario"]
     types: [completed]
 
+permissions:
+  actions: read
+  contents: read
+
 jobs:
   consolidar:
     runs-on: ubuntu-latest
