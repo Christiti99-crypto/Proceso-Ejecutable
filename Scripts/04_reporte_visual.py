@@ -455,7 +455,7 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
 
     # === FORMATOS DE ENCABEZADO ===
     fmt_header = workbook.add_format({
-        "bold": True, "font_color": "#FFFFFF", "bg_color": "#1F4E79",
+        "bold": True, "font_color": "#FFFFFF", "bg_color": "#1F3864",
         "border": 1, "text_wrap": True, "align": "center",
         "valign": "vcenter", "font_size": 10,
     })
@@ -472,7 +472,7 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
 
     # === FORMATOS DE ETIQUETA (columna 0) ===
     fmt_admin_lbl = workbook.add_format({
-        "bold": True, "bg_color": "#D6E4F0", "border": 1,
+        "bold": True, "bg_color": "#D6DCE4", "border": 1,
         "valign": "vcenter", "font_size": 10,
     })
     fmt_plazo_lbl = workbook.add_format({
@@ -481,15 +481,15 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
         "font_color": "#404040",
     })
     fmt_top5_lbl = workbook.add_format({
-        "bold": True, "bg_color": "#FFC000", "border": 2,
-        "valign": "vcenter", "font_size": 11,
+        "bold": True, "bg_color": "#ED7D31", "font_color": "#FFFFFF",
+        "border": 2, "valign": "vcenter", "font_size": 11,
     })
     fmt_otras_lbl = workbook.add_format({
         "bold": True, "bg_color": "#E2EFDA", "border": 1,
         "valign": "vcenter", "font_size": 10,
     })
     fmt_total_lbl = workbook.add_format({
-        "bold": True, "bg_color": "#1F4E79", "font_color": "#FFFFFF",
+        "bold": True, "bg_color": "#1F3864", "font_color": "#FFFFFF",
         "border": 2, "valign": "vcenter", "font_size": 11,
     })
 
@@ -506,7 +506,7 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
     fmt_top5_num = workbook.add_format({
         "num_format": num_fmt_data, "border": 2, "align": "center",
         "valign": "vcenter", "font_size": 10, "bold": True,
-        "bg_color": "#FFF2CC",
+        "bg_color": "#FBE5D6",
     })
     fmt_otras_num = workbook.add_format({
         "num_format": num_fmt_data, "border": 1, "align": "center",
@@ -515,51 +515,56 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
     fmt_total_num = workbook.add_format({
         "num_format": num_fmt_data, "border": 2, "align": "center",
         "valign": "vcenter", "font_size": 10, "bold": True,
-        "bg_color": "#D6E4F0",
+        "bg_color": "#B4C6E7",
     })
 
-    # === FORMATOS DE VARIACION (verde positivo / rojo negativo) ===
+    # === FORMATOS DE VARIACION (verde positivo / rojo negativo + flechas) ===
     def _make_var_fmt(bg, font_c, bold=False, pct=False):
+        # Formato con flechas: ▲ para positivo, ▼ para negativo, — para cero
         if pct:
-            nf = "+0.00%;-0.00%;0.00%"
+            nf = '"▲ "0.00%;"▼ "0.00%;"— "0.00%'
         else:
-            nf = f"+{num_fmt_data};-{num_fmt_data};{num_fmt_data}"
+            nf = (
+                f'"▲ "{num_fmt_data};'
+                f'"▼ "{num_fmt_data};'
+                f'"— "{num_fmt_data}'
+            )
         return workbook.add_format({
             "num_format": nf, "border": 1, "align": "center",
             "valign": "vcenter", "font_size": 8, "bold": bold,
             "bg_color": bg, "font_color": font_c,
         })
 
-    # Normal
-    fmt_var_pos = _make_var_fmt("#C6EFCE", "#006100")
-    fmt_var_neg = _make_var_fmt("#FFC7CE", "#9C0006")
-    fmt_var_neu = _make_var_fmt("#F2F2F2", "#808080")
-    # Bold (para TOP5 / TOTAL)
-    fmt_var_pos_b = _make_var_fmt("#C6EFCE", "#006100", bold=True)
-    fmt_var_neg_b = _make_var_fmt("#FFC7CE", "#9C0006", bold=True)
-    fmt_var_neu_b = _make_var_fmt("#F2F2F2", "#808080", bold=True)
+    # Normal (abs)
+    fmt_var_pos = _make_var_fmt("#E2EFDA", "#375623")
+    fmt_var_neg = _make_var_fmt("#FCE4EC", "#C62828")
+    fmt_var_neu = _make_var_fmt("#F5F5F5", "#9E9E9E")
+    # Bold abs (para TOP5 / TOTAL)
+    fmt_var_pos_b = _make_var_fmt("#C6E0B4", "#375623", bold=True)
+    fmt_var_neg_b = _make_var_fmt("#F8BBD0", "#C62828", bold=True)
+    fmt_var_neu_b = _make_var_fmt("#EEEEEE", "#757575", bold=True)
     # Porcentual normal
-    fmt_var_pos_p = _make_var_fmt("#C6EFCE", "#006100", pct=True)
-    fmt_var_neg_p = _make_var_fmt("#FFC7CE", "#9C0006", pct=True)
-    fmt_var_neu_p = _make_var_fmt("#F2F2F2", "#808080", pct=True)
+    fmt_var_pos_p = _make_var_fmt("#E2EFDA", "#375623", pct=True)
+    fmt_var_neg_p = _make_var_fmt("#FCE4EC", "#C62828", pct=True)
+    fmt_var_neu_p = _make_var_fmt("#F5F5F5", "#9E9E9E", pct=True)
     # Porcentual bold
-    fmt_var_pos_pb = _make_var_fmt("#C6EFCE", "#006100", bold=True, pct=True)
-    fmt_var_neg_pb = _make_var_fmt("#FFC7CE", "#9C0006", bold=True, pct=True)
-    fmt_var_neu_pb = _make_var_fmt("#F2F2F2", "#808080", bold=True, pct=True)
+    fmt_var_pos_pb = _make_var_fmt("#C6E0B4", "#375623", bold=True, pct=True)
+    fmt_var_neg_pb = _make_var_fmt("#F8BBD0", "#C62828", bold=True, pct=True)
+    fmt_var_neu_pb = _make_var_fmt("#EEEEEE", "#757575", bold=True, pct=True)
 
     # === FORMATOS MARKET SHARE ===
     fmt_ms = workbook.add_format({
-        "num_format": "0.0%", "border": 1, "align": "center",
+        "num_format": "0.00%", "border": 1, "align": "center",
         "valign": "vcenter", "font_size": 9, "bg_color": "#E2EFDA",
         "font_color": "#375623",
     })
     fmt_ms_bold = workbook.add_format({
-        "num_format": "0.0%", "border": 2, "align": "center",
+        "num_format": "0.00%", "border": 2, "align": "center",
         "valign": "vcenter", "font_size": 10, "bold": True,
-        "bg_color": "#C6E0B4", "font_color": "#375623",
+        "bg_color": "#A9D18E", "font_color": "#1F3864",
     })
     fmt_ms_plazo = workbook.add_format({
-        "num_format": "0.0%", "border": 1, "align": "center",
+        "num_format": "0.00%", "border": 1, "align": "center",
         "valign": "vcenter", "font_size": 8, "italic": True,
         "bg_color": "#F0F7ED", "font_color": "#548235",
     })
