@@ -6,6 +6,10 @@ on:
     workflows: ["02 - Consolidar Resumen Diario"]
     types: [completed]
 
+permissions:
+  actions: read
+  contents: read
+
 jobs:
   reporte:
     runs-on: ubuntu-latest
