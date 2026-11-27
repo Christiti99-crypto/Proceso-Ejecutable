@@ -3,8 +3,10 @@ name: "Pipeline Resumen Diario SCVS"
 on:
   workflow_dispatch:
   schedule:
-    # Lunes a viernes a medianoche Ecuador (UTC-5 = 05:00 UTC)
+    # 1ra ejecucion: medianoche Ecuador (UTC-5 = 05:00 UTC)
     - cron: "0 5 * * 1-5"
+    # 2da ejecucion: 02:30 Ecuador = 07:30 UTC (continua fondos faltantes)
+    - cron: "30 7 * * 1-5"
 
 jobs:
   # =====================================================
@@ -19,6 +21,63 @@ jobs:
       - name: Checkout repositorio
         uses: actions/checkout@v4
 
+      # ─── Crear directorios ANTES de recuperar datos ───
+      - name: Crear directorios de datos
+        run: mkdir -p "BDD Final/resumen_diario" "BDD Final/debug"
+
+      # ─── NUEVO: Recuperar datos de ejecucion anterior ─────────
+      # Si una ejecucion previa (del mismo dia) ya descargo fondos,
+      # los recuperamos junto con el checkpoint para continuar
+      # desde donde se quedo, en vez de empezar de cero.
+      # ──────────────────────────────────────────────────────────
+      - name: Recuperar datos de ejecucion anterior
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          name: datos-scraping
+          path: "BDD Final/resumen_diario/"
+          workflow: pipeline_resumen_diario.yml
+          branch: main
+          workflow_conclusion: ""
+          search_artifacts: true
+          if_no_artifact_found: warn
+        continue-on-error: true
+
+      - name: Verificar datos recuperados
+        run: |
+          echo "==========================================="
+          echo " DATOS RECUPERADOS DE EJECUCION ANTERIOR"
+          echo "==========================================="
+          EXCEL_COUNT=$(find "BDD Final/resumen_diario/" -name "rd_*.xlsx" 2>/dev/null | wc -l)
+          echo "Archivos Excel previos: $EXCEL_COUNT"
+          echo ""
+          echo "--- Checkpoint ---"
+          FOUND_CP=0
+          for f in "BDD Final/resumen_diario/"/.checkpoint_rd_*.json; do
+            if [ -f "$f" ]; then
+              FOUND_CP=1
+              echo "Encontrado: $(basename "$f")"
+              python3 -c "
+          import json
+          with open('$f') as fh:
+              data = json.load(fh)
+          completados = sum(1 for r in data.get('resultados', {}).values() if r.get('status') == 'descargado')
+          fallidos = sum(1 for r in data.get('resultados', {}).values() if r.get('status') != 'descargado')
+          total = data.get('total_vigentes', '?')
+          print(f'  Completados: {completados}/{total}')
+          if fallidos:
+              print(f'  Fallidos (se reintentaran): {fallidos}')
+          if completados >= int(total):
+              print('  >>> TODOS los fondos ya estan descargados <<<')
+          else:
+              print(f'  >>> Faltan {int(total) - completados} fondos por descargar <<<')
+          " 2>/dev/null || echo "  (no se pudo leer el checkpoint)"
+            fi
+          done
+          if [ "$FOUND_CP" -eq 0 ]; then
+            echo "No hay checkpoint previo - se descargaran todos los fondos"
+          fi
+      # ─── FIN NUEVO ────────────────────────────────────────────
+
       - name: Configurar Python
         uses: actions/setup-python@v5
         with:
@@ -26,9 +85,6 @@ jobs:
 
       - name: Instalar dependencias
         run: pip install -r requirements.txt
-
-      - name: Crear directorios de datos
-        run: mkdir -p "BDD Final/resumen_diario" "BDD Final/debug"
 
       - name: Ejecutar scraping Resumen Diario
         run: python Scripts/01_scrape_resumen_diario.py
@@ -41,6 +97,8 @@ jobs:
           path: |
             BDD Final/resumen_diario/*.xlsx
             BDD Final/resumen_diario/*.csv
+            BDD Final/resumen_diario/.checkpoint_rd_*.json
+          include-hidden-files: true
           retention-days: 30
 
   # =====================================================
