@@ -1,0 +1,147 @@
+name: "Pipeline Resumen Diario SCVS"
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Lunes a viernes a medianoche Ecuador (UTC-5 = 05:00 UTC)
+    - cron: "0 5 * * 1-5"
+
+jobs:
+  # =====================================================
+  # JOB 1: SCRAPING - Descargar los 92 fondos del portal
+  # =====================================================
+  scrape:
+    name: "01 - Scrape"
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
+      - name: Crear directorios de datos
+        run: mkdir -p "BDD Final/resumen_diario" "BDD Final/debug"
+
+      - name: Ejecutar scraping Resumen Diario
+        run: python Scripts/01_scrape_resumen_diario.py
+
+      - name: Subir archivos descargados
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: datos-scraping
+          path: |
+            BDD Final/resumen_diario/*.xlsx
+            BDD Final/resumen_diario/*.csv
+          retention-days: 30
+
+  # =====================================================
+  # JOB 2: CONSOLIDACION - Unir todos los Excel en uno
+  # =====================================================
+  consolidar:
+    name: "02 - Consolidar"
+    needs: scrape
+    if: always() && needs.scrape.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
+      - name: Crear directorios de datos
+        run: mkdir -p "BDD Final/resumen_diario"
+
+      - name: Descargar datos del scraping
+        uses: actions/download-artifact@v4
+        with:
+          name: datos-scraping
+          path: BDD Final/resumen_diario/
+
+      - name: Verificar archivos descargados
+        run: |
+          echo "=== Archivos .xlsx ==="
+          find "BDD Final/resumen_diario/" -name "*.xlsx" | wc -l
+          echo ""
+          echo "=== Archivos .csv ==="
+          find "BDD Final/resumen_diario/" -name "*.csv" | wc -l
+
+      - name: Ejecutar consolidacion
+        run: python Scripts/03_consolidar_resumen_diario.py
+
+      - name: Subir consolidado
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: datos-consolidado
+          path: |
+            BDD Final/resumen_diario/CONSOLIDADO_*.xlsx
+            BDD Final/resumen_diario/fondos_vigentes.csv
+          retention-days: 30
+
+  # =====================================================
+  # JOB 3: REPORTE VISUAL - Tabla pivote con formato
+  # =====================================================
+  reporte:
+    name: "03 - Reporte Visual"
+    needs: consolidar
+    if: needs.consolidar.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
+      - name: Crear directorios de datos
+        run: mkdir -p "BDD Final/resumen_diario"
+
+      - name: Descargar consolidado
+        uses: actions/download-artifact@v4
+        with:
+          name: datos-consolidado
+          path: BDD Final/resumen_diario/
+
+      - name: Verificar archivos recibidos
+        run: |
+          echo "=== Consolidado ==="
+          find "BDD Final/resumen_diario/" -name "CONSOLIDADO_*.xlsx" -ls
+          echo ""
+          echo "=== Catalogo ==="
+          find "BDD Final/resumen_diario/" -name "fondos_vigentes.csv" -ls
+
+      - name: Generar reporte visual
+        run: python Scripts/04_reporte_visual.py
+
+      - name: Subir reporte visual
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reporte-visual
+          path: |
+            BDD Final/resumen_diario/REPORTE_VISUAL_*.xlsx
+          retention-days: 30
