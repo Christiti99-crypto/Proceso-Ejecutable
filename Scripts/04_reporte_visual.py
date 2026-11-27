@@ -31,12 +31,16 @@ from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
+import numpy as np
 
 # ---------------------------------------------------------------------------
 # CONFIGURACION
 # ---------------------------------------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent.parent
 OUTPUT_DIR = BASE_DIR / "BDD Final" / "resumen_diario"
+
+# Hojas de metadatos que NO contienen datos de fondos
+HOJAS_EXCLUIR = {"RESUMEN", "RESUMEN_GRUPOS", "RESUMEN_ARCHIVOS"}
 
 # Logging
 logging.basicConfig(
@@ -77,8 +81,130 @@ def extraer_ruc_de_archivo(nombre_archivo: str) -> str:
     Formato esperado: rd_<RUC>.xlsx
     Ejemplo: rd_0190345678001.xlsx -> 0190345678001
     """
-    nombre = nombre_archivo.replace("rd_", "").replace(".xlsx", "")
+    nombre = str(nombre_archivo).replace("rd_", "").replace(".xlsx", "")
     return nombre.strip()
+
+
+def leer_hoja_consolidado(ruta: Path, nombre_hoja: str) -> pd.DataFrame | None:
+    """Leer una hoja del consolidado detectando los encabezados reales.
+
+    El consolidado tiene encabezados multi-fila porque los Excel originales
+    del SCVS empiezan con una fila de titulo ("SUPERINTENDENCIA DE COMPANIAS,
+    VALORES Y SEGUROS") antes de los nombres de columna reales.
+
+    La consolidacion (03_consolidar) lee con pandas default → la fila de
+    titulo queda como nombre de columna ("Unnamed: 1", etc.) y los
+    encabezados reales ("Fecha corte", "Valor unidad", …) quedan enterrados
+    como filas de datos.
+
+    Este metodo:
+      1) Lee sin interpretar encabezados (header=None)
+      2) Encuentra la fila con los nombres reales ("Fecha …")
+      3) Usa esos como columnas
+      4) Filtra filas repetidas de titulo/encabezado usando pd.to_datetime
+    """
+    df_raw = pd.read_excel(
+        ruta, sheet_name=nombre_hoja, header=None, engine="openpyxl"
+    )
+
+    if df_raw.empty or len(df_raw) < 3:
+        log.warning(f"Hoja '{nombre_hoja}' vacia o muy pequena ({len(df_raw)} filas)")
+        return None
+
+    log.info(
+        f"Lectura cruda: {len(df_raw)} filas x {len(df_raw.columns)} cols"
+    )
+
+    # --- Paso 1: encontrar la fila con los encabezados reales ---
+    # Buscamos la primera fila que contenga "Fecha" (case-insensitive)
+    # y que tenga al menos 5 celdas no vacias (para distinguir de texto
+    # suelto que mencione "fecha" en algun titulo).
+    header_idx = None
+    for idx in range(min(100, len(df_raw))):
+        fila = df_raw.iloc[idx]
+        textos = [str(v).strip().lower() for v in fila if pd.notna(v)]
+        tiene_fecha = any("fecha" in t for t in textos)
+        if tiene_fecha:
+            celdas_con_texto = sum(
+                1 for v in fila
+                if pd.notna(v) and str(v).strip() != ""
+                   and str(v).strip().lower() != "nan"
+            )
+            if celdas_con_texto >= 5:
+                header_idx = idx
+                break
+
+    if header_idx is None:
+        log.warning(
+            f"No se encontro fila de encabezados con 'Fecha' en "
+            f"'{nombre_hoja}'. Primeras 5 filas:\n"
+            + df_raw.head().to_string()
+        )
+        return None
+
+    log.info(f"Fila de encabezados reales encontrada en indice {header_idx}")
+
+    # --- Paso 2: construir nombres de columna ---
+    encabezados = []
+    for i, v in enumerate(df_raw.iloc[header_idx]):
+        if pd.notna(v) and str(v).strip() and str(v).strip().lower() != "nan":
+            encabezados.append(str(v).strip())
+        else:
+            encabezados.append(f"col_{i}")
+
+    # La primera columna es ARCHIVO_ORIGEN (añadida por el consolidador).
+    # En la fila de encabezados reales, esa celda tiene un nombre de archivo
+    # (ej. "rd_0190xxx.xlsx"), asi que la sobreescribimos.
+    encabezados[0] = "ARCHIVO_ORIGEN"
+
+    log.info(f"Encabezados detectados: {encabezados}")
+
+    # --- Paso 3: tomar datos despues de la fila de encabezados ---
+    df = df_raw.iloc[header_idx + 1:].copy()
+    df.columns = encabezados
+    df = df.reset_index(drop=True)
+
+    # --- Paso 4: detectar la columna de fecha ---
+    col_fecha = None
+    for c in encabezados:
+        if "fecha" in c.lower():
+            col_fecha = c
+            break
+
+    if col_fecha is None:
+        log.warning(f"No se encontro columna 'Fecha' entre: {encabezados}")
+        return None
+
+    log.info(f"Columna de fecha: '{col_fecha}'")
+
+    # --- Paso 5: filtrar filas que no son datos ---
+    # Las filas de titulo ("SUPERINTENDENCIA…") y encabezados repetidos
+    # de cada archivo concatenado no se pueden parsear como fecha.
+    # pd.to_datetime(errors="coerce") las convierte a NaT → se eliminan.
+    filas_antes = len(df)
+    df[col_fecha] = pd.to_datetime(df[col_fecha], errors="coerce", dayfirst=True)
+    df = df.dropna(subset=[col_fecha])
+    df = df.reset_index(drop=True)
+    filas_eliminadas = filas_antes - len(df)
+
+    log.info(
+        f"Filas de datos validos: {len(df)} "
+        f"(eliminadas {filas_eliminadas} filas de titulo/encabezado)"
+    )
+
+    if df.empty:
+        log.warning(f"Hoja '{nombre_hoja}' quedo vacia tras filtrar.")
+        return None
+
+    return df
+
+
+def detectar_columna_fecha(df: pd.DataFrame) -> str | None:
+    """Detectar la columna que contiene las fechas de corte."""
+    for col in df.columns:
+        if "fecha" in col.lower():
+            return col
+    return None
 
 
 def detectar_columnas_metricas(df: pd.DataFrame) -> list:
@@ -87,17 +213,21 @@ def detectar_columnas_metricas(df: pd.DataFrame) -> list:
     Excluye columnas de texto/identificacion como ARCHIVO_ORIGEN,
     y la propia columna de fecha.
     """
-    excluir = {
-        "ARCHIVO_ORIGEN", "archivo_origen",
-        "RUC", "ruc",
-        "NOMBRE_FONDO", "nombre_fondo",
-        "ADMINISTRADORA", "administradora",
+    excluir_lower = {
+        "archivo_origen", "ruc", "nombre_fondo", "administradora",
     }
 
     metricas = []
     for col in df.columns:
-        if col in excluir:
+        if col.lower() in excluir_lower:
             continue
+        # Saltar columna de fecha
+        if "fecha" in col.lower():
+            continue
+        # Saltar columnas genericas sin nombre
+        if col.startswith("col_"):
+            continue
+
         # Intentar convertir a numerico para detectar metricas
         if df[col].dtype in ("float64", "float32", "int64", "int32"):
             metricas.append(col)
@@ -109,29 +239,6 @@ def detectar_columnas_metricas(df: pd.DataFrame) -> list:
                 metricas.append(col)
 
     return metricas
-
-
-def detectar_columna_fecha(df: pd.DataFrame) -> str | None:
-    """Detectar la columna que contiene las fechas de corte.
-
-    Busca columnas con nombres tipicos de fecha en el consolidado.
-    """
-    candidatas = [
-        "Fecha corte", "FECHA_CORTE", "fecha_corte", "Fecha_corte",
-        "Fecha Corte", "fecha corte", "FECHA CORTE",
-        "Fecha", "fecha", "FECHA",
-    ]
-    for c in candidatas:
-        if c in df.columns:
-            return c
-
-    # Busqueda parcial
-    for col in df.columns:
-        col_lower = col.lower().strip()
-        if "fecha" in col_lower:
-            return col
-
-    return None
 
 
 def formatear_hoja(writer, nombre_hoja: str, df_pivot: pd.DataFrame) -> None:
@@ -272,10 +379,14 @@ def generar_reporte_visual() -> str | None:
 
     # --- Leer consolidado ---
     # El consolidado puede tener multiples hojas (G01, G02, etc.)
-    # Leemos todas las hojas de datos (excluyendo RESUMEN si existe)
+    # Leemos solo las hojas de datos (excluyendo RESUMEN_*)
     xls = pd.ExcelFile(consolidado_path, engine="openpyxl")
-    hojas_datos = [h for h in xls.sheet_names if h.upper() != "RESUMEN"]
-    log.info(f"Hojas de datos encontradas: {hojas_datos}")
+    hojas_datos = [
+        h for h in xls.sheet_names
+        if h.upper() not in HOJAS_EXCLUIR
+    ]
+    log.info(f"Hojas en archivo: {xls.sheet_names}")
+    log.info(f"Hojas de datos a procesar: {hojas_datos}")
 
     if not hojas_datos:
         log.error("El consolidado no tiene hojas de datos.")
@@ -292,17 +403,20 @@ def generar_reporte_visual() -> str | None:
         for hoja_nombre in hojas_datos:
             log.info(f"\n--- Procesando hoja: {hoja_nombre} ---")
 
-            df = pd.read_excel(
-                consolidado_path, sheet_name=hoja_nombre, engine="openpyxl"
-            )
-            log.info(f"Registros leidos: {len(df)} filas x {len(df.columns)} cols")
-            log.info(f"Columnas: {list(df.columns)}")
+            # ============================================================
+            # LECTURA INTELIGENTE: detectar encabezados reales
+            # ============================================================
+            df = leer_hoja_consolidado(consolidado_path, hoja_nombre)
 
-            if df.empty:
-                log.warning(f"Hoja {hoja_nombre} vacia. Saltando.")
+            if df is None:
+                log.warning(f"No se pudo leer hoja '{hoja_nombre}'. Saltando.")
                 continue
 
-            # --- Detectar columna de fecha ---
+            log.info(
+                f"Datos limpios: {len(df)} filas x {len(df.columns)} cols"
+            )
+
+            # --- Detectar columna de fecha (ya convertida a datetime) ---
             col_fecha = detectar_columna_fecha(df)
             if col_fecha is None:
                 log.warning(
@@ -312,16 +426,10 @@ def generar_reporte_visual() -> str | None:
                 continue
             log.info(f"Columna de fecha: '{col_fecha}'")
 
-            # Convertir fecha
-            df[col_fecha] = pd.to_datetime(df[col_fecha], errors="coerce")
-            df = df.dropna(subset=[col_fecha])
-
             # --- Cruzar con catalogo para obtener nombre y administradora ---
             # Extraer RUC de ARCHIVO_ORIGEN (rd_<RUC>.xlsx)
             if "ARCHIVO_ORIGEN" in df.columns:
                 df["RUC"] = df["ARCHIVO_ORIGEN"].apply(extraer_ruc_de_archivo)
-            elif "archivo_origen" in df.columns:
-                df["RUC"] = df["archivo_origen"].apply(extraer_ruc_de_archivo)
             else:
                 log.warning(
                     f"No se encontro columna ARCHIVO_ORIGEN en {hoja_nombre}. "
@@ -331,21 +439,34 @@ def generar_reporte_visual() -> str | None:
 
             if catalogo is not None and "ruc" in catalogo.columns:
                 # Preparar catalogo para merge
-                cat = catalogo[["ruc", "nombre", "administradora"]].copy()
-                cat.columns = ["RUC", "NOMBRE_FONDO", "ADMINISTRADORA"]
+                cols_cat = ["ruc", "nombre", "administradora"]
+                cols_disponibles = [c for c in cols_cat if c in catalogo.columns]
+                cat = catalogo[cols_disponibles].copy()
+                cat = cat.rename(columns={
+                    "ruc": "RUC",
+                    "nombre": "NOMBRE_FONDO",
+                    "administradora": "ADMINISTRADORA",
+                })
                 cat = cat.drop_duplicates(subset=["RUC"])
 
                 df = df.merge(cat, on="RUC", how="left")
 
                 # Rellenar NaN para fondos sin match
-                df["NOMBRE_FONDO"] = df["NOMBRE_FONDO"].fillna(
-                    "RUC: " + df["RUC"]
-                )
-                df["ADMINISTRADORA"] = df["ADMINISTRADORA"].fillna("Sin info")
+                if "NOMBRE_FONDO" in df.columns:
+                    df["NOMBRE_FONDO"] = df["NOMBRE_FONDO"].fillna(
+                        "RUC: " + df["RUC"]
+                    )
+                else:
+                    df["NOMBRE_FONDO"] = "RUC: " + df["RUC"]
+
+                if "ADMINISTRADORA" in df.columns:
+                    df["ADMINISTRADORA"] = df["ADMINISTRADORA"].fillna("Sin info")
+                else:
+                    df["ADMINISTRADORA"] = "Sin info"
+
+                n_match = df["NOMBRE_FONDO"].ne("RUC: " + df["RUC"]).sum()
                 log.info(
-                    f"Cruce con catalogo: "
-                    f"{df['NOMBRE_FONDO'].ne('RUC: ' + df['RUC']).sum()} "
-                    f"fondos identificados"
+                    f"Cruce con catalogo: {n_match} registros con nombre identificado"
                 )
             else:
                 # Sin catalogo: usar RUC como nombre
