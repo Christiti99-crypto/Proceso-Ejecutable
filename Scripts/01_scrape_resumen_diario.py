@@ -38,6 +38,7 @@
 ###############################################################################
 
 import sys
+import csv
 from datetime import date
 from pathlib import Path
 
@@ -333,6 +334,18 @@ def scrape_resumen_diario() -> list:
     total_fondos = nav["total_fondos"]
 
     vigentes = [f for f in nav["fondos"] if f.get("estado") == ESTADO_OBJETIVO]
+
+    # Guardar catálogo de fondos vigentes para el reporte visual
+    catalogo_path = OUTPUT_DIR_RD / "fondos_vigentes.csv"
+    if vigentes:
+        campos_csv = [k for k in vigentes[0].keys() if k != "link_id"]
+        with open(catalogo_path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=campos_csv, extrasaction="ignore")
+            writer.writeheader()
+            for fondo_v in vigentes:
+                writer.writerow({k: fondo_v.get(k, "") for k in campos_csv})
+        log.info(f"Catalogo guardado: {catalogo_path.name} ({len(vigentes)} fondos)")
+
     pendientes = [f for f in vigentes if f["ruc"] not in completados]
     ya_hechos = len(vigentes) - len(pendientes)
     if MAX_FONDOS_POR_SESION is not None:
