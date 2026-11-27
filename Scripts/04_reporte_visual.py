@@ -2,6 +2,7 @@
 ###############################################################################
 # 04_reporte_visual.py
 # Reporte visual agrupado por Administradora — Resumen Diario SCVS
+# CON sub-filas por plazo: Corto / Mediano / Largo Plazo
 ###############################################################################
 #
 # ENTRADA:
@@ -14,11 +15,14 @@
 #     2) "Num Participes"    — total de participes por administradora y fecha
 #
 #     Filas:
-#       FIDEVAL | FIDUCIA | ANEFI | GENESIS | VANGUARDIA | TOP 5 | OTRAS
+#       FIDEVAL  + sub-filas (Corto/Mediano/Largo Plazo)
+#       FIDUCIA  + sub-filas
+#       ANEFI    + sub-filas
+#       GENESIS  + sub-filas
+#       VANGUARDIA + sub-filas
+#       TOP 5 | OTRAS
 #     Columnas:
 #       Una por cada fecha de corte
-#     Valores:
-#       Suma de la metrica de todos los fondos de esa administradora
 #
 # USO:
 #   python Scripts/04_reporte_visual.py
@@ -45,7 +49,6 @@ OUTPUT_DIR = BASE_DIR / "BDD Final" / "resumen_diario"
 HOJAS_EXCLUIR = {"RESUMEN", "RESUMEN_GRUPOS", "RESUMEN_ARCHIVOS"}
 
 # Administradoras objetivo — coincidencia parcial, case-insensitive
-# (el catalogo puede decir "FIDEVAL S.A. ADMINISTRADORA DE FONDOS...")
 ADMIN_OBJETIVO = ["FIDEVAL", "FIDUCIA", "ANEFI", "GENESIS", "VANGUARDIA"]
 
 # Palabras clave para detectar columnas automaticamente
@@ -54,6 +57,112 @@ KW_PARTICIPES = ["participe", "partícipe"]
 # Palabras a EXCLUIR en la columna de participes (queremos el total,
 # no "nuevos" ni "retirados")
 KW_PARTICIPES_EXCLUIR = ["nuevo", "retirad", "retiro"]
+
+# Orden de plazos para sub-filas
+ORDEN_PLAZOS = ["Corto Plazo", "Mediano Plazo", "Largo Plazo"]
+
+# ---------------------------------------------------------------------------
+# CLASIFICACION DE FONDOS POR PLAZO
+# ---------------------------------------------------------------------------
+# Estructura:  ADMIN -> PLAZO -> { keywords: [...], detalle: "..." }
+# El matching es substring case-insensitive sobre el nombre/denominacion
+# del fondo en el catalogo fondos_vigentes.csv.
+#
+# Fuentes de investigacion:
+#   FIDEVAL    — proporcionado por el usuario
+#   FIDUCIA    — fiducia.com.ec, El Telegrafo, kchcomunicacion.com
+#   ANEFI      — anefi.com.ec, LinkedIn ANEFI, Global Ratings PDFs
+#   GENESIS    — administradoradefondos.com, Global Ratings PDFs
+#   VANGUARDIA — fondosvanguardia.com, Global Ratings PDFs
+# ---------------------------------------------------------------------------
+
+CLASIFICACION_FONDOS = {
+    "FIDEVAL": {
+        "Corto Plazo": {
+            "keywords": ["FLEXIBLE", "FIXED"],
+            "detalle": "Flexible, Fixed 90",
+        },
+        "Mediano Plazo": {
+            "keywords": ["IDEAL"],
+            "detalle": "Ideal",
+        },
+        "Largo Plazo": {
+            "keywords": ["FUTURO", "ALIADO", "VIVO", "OBJETIVO", "PROSPERA"],
+            "detalle": "Futuro, Aliado, Vivo, Objetivo, Prospera",
+        },
+    },
+    "FIDUCIA": {
+        "Corto Plazo": {
+            "keywords": [
+                "CASH", "REPO", "OPORTUNIDAD", "PRESTIGE", "RENTA",
+            ],
+            "detalle": "Cash, Repo, Oportunidad, Prestige, Renta",
+        },
+        "Mediano Plazo": {
+            "keywords": ["PRODUCTIVO"],
+            "detalle": "Productivo",
+        },
+        "Largo Plazo": {
+            "keywords": [
+                "ACUMULACION", "ACUMULACIÓN", "MI RETIRO", "COTIZADO",
+            ],
+            "detalle": "Acumulación, Mi Retiro, Cotizado",
+        },
+    },
+    "ANEFI": {
+        "Corto Plazo": {
+            "keywords": [
+                "CORTO PLAZO", "CP-1", "CP1", "SEGURO",
+                "OPTIMO", "ÓPTIMO",
+            ],
+            "detalle": "CP-1, Seguro, Óptimo",
+        },
+        "Mediano Plazo": {
+            "keywords": ["META"],
+            "detalle": "Meta",
+        },
+        "Largo Plazo": {
+            "keywords": ["SEMILLA"],
+            "detalle": "Semilla",
+        },
+    },
+    "GENESIS": {
+        "Corto Plazo": {
+            "keywords": ["MASTER"],
+            "detalle": "Master",
+        },
+        "Mediano Plazo": {
+            "keywords": [
+                "ESTRATEGICO", "ESTRATÉGICO", "SUPERIOR", "EFICAZ",
+            ],
+            "detalle": "Estratégico, Superior, Eficaz",
+        },
+        "Largo Plazo": {
+            "keywords": ["RENTAPLUS", "RENTA PLUS", "HORIZONTE"],
+            "detalle": "Rentaplus, Horizonte",
+        },
+    },
+    "VANGUARDIA": {
+        "Corto Plazo": {
+            "keywords": ["VANGUARDIA 4"],
+            "detalle": "Vanguardia 4",
+        },
+        "Mediano Plazo": {
+            "keywords": ["VANGUARDIA 90"],
+            "detalle": "Vanguardia 90",
+        },
+        "Largo Plazo": {
+            "keywords": ["PREVISION", "PREVISIÓN"],
+            "detalle": "Previsión, Previsión Más",
+        },
+    },
+}
+
+# Posibles nombres de columna para denominacion del fondo en el catalogo
+COL_NOMBRE_FONDO_CANDIDATOS = [
+    "denominacion", "denominación", "nombre", "nombre_fondo",
+    "razon_social", "razón_social", "fondo", "descripcion",
+]
 
 # Logging
 logging.basicConfig(
@@ -70,25 +179,80 @@ log = logging.getLogger("reporte_visual")
 
 def encontrar_consolidado(directorio: Path) -> Path | None:
     """Buscar el CONSOLIDADO mas reciente."""
-    archivos = sorted(directorio.glob("CONSOLIDADO_resumen_diario_*.xlsx"), reverse=True)
+    archivos = sorted(
+        directorio.glob("CONSOLIDADO_resumen_diario_*.xlsx"), reverse=True
+    )
     return archivos[0] if archivos else None
 
 
 def cargar_catalogo(directorio: Path) -> pd.DataFrame | None:
-    """Cargar fondos_vigentes.csv con RUC y administradora."""
+    """Cargar fondos_vigentes.csv con RUC, administradora y nombre fondo."""
     ruta = directorio / "fondos_vigentes.csv"
     if not ruta.exists():
         log.warning(f"No se encontro catalogo: {ruta}")
         return None
     df = pd.read_csv(ruta, dtype=str)
     log.info(f"Catalogo cargado: {len(df)} fondos desde {ruta.name}")
+    log.info(f"Columnas del catalogo: {list(df.columns)}")
     return df
+
+
+def encontrar_col_nombre_fondo(catalogo: pd.DataFrame) -> str | None:
+    """Buscar la columna de denominacion/nombre del fondo en el catalogo."""
+    cols_lower = {c.lower().strip(): c for c in catalogo.columns}
+    for candidato in COL_NOMBRE_FONDO_CANDIDATOS:
+        if candidato in cols_lower:
+            col_real = cols_lower[candidato]
+            log.info(f"Columna de nombre de fondo encontrada: '{col_real}'")
+            return col_real
+    log.warning(
+        f"No se encontro columna de nombre de fondo. "
+        f"Candidatos: {COL_NOMBRE_FONDO_CANDIDATOS}. "
+        f"Columnas disponibles: {list(catalogo.columns)}"
+    )
+    return None
 
 
 def extraer_ruc_de_archivo(nombre_archivo: str) -> str:
     """rd_0190345678001.xlsx -> 0190345678001"""
     return str(nombre_archivo).replace("rd_", "").replace(".xlsx", "").strip()
 
+
+def clasificar_administradora(nombre_admin: str) -> str:
+    """Clasificar administradora: una de las 5 objetivo o 'OTRAS'."""
+    nombre_upper = str(nombre_admin).upper().strip()
+    for admin in ADMIN_OBJETIVO:
+        if admin.upper() in nombre_upper:
+            return admin.upper()
+    return "OTRAS"
+
+
+def clasificar_plazo(nombre_fondo: str, grupo_admin: str) -> str:
+    """Clasificar un fondo en Corto/Mediano/Largo Plazo segun su nombre.
+
+    Usa el diccionario CLASIFICACION_FONDOS para buscar keywords
+    en el nombre del fondo. Si no encuentra match, retorna 'Otros'.
+    """
+    if grupo_admin not in CLASIFICACION_FONDOS:
+        return "Otros"
+
+    nombre_upper = str(nombre_fondo).upper().strip()
+    if not nombre_upper or nombre_upper == "NAN":
+        return "Otros"
+
+    clasificacion = CLASIFICACION_FONDOS[grupo_admin]
+    for plazo in ORDEN_PLAZOS:
+        if plazo in clasificacion:
+            for kw in clasificacion[plazo]["keywords"]:
+                if kw.upper() in nombre_upper:
+                    return plazo
+
+    return "Otros"
+
+
+# ---------------------------------------------------------------------------
+# LECTURA DE DATOS DEL CONSOLIDADO
+# ---------------------------------------------------------------------------
 
 def leer_hoja_consolidado(ruta: Path, nombre_hoja: str) -> pd.DataFrame | None:
     """Leer hoja del consolidado detectando encabezados reales.
@@ -192,18 +356,21 @@ def buscar_columna_metrica(columnas: list, keywords: list,
     return candidatas[0]
 
 
-def clasificar_administradora(nombre_admin: str) -> str:
-    """Clasificar administradora: una de las 5 objetivo o 'OTRAS'."""
-    nombre_upper = str(nombre_admin).upper().strip()
-    for admin in ADMIN_OBJETIVO:
-        if admin.upper() in nombre_upper:
-            return admin.upper()
-    return "OTRAS"
+def limpiar_nombre_hoja(nombre: str) -> str:
+    """Limpiar nombre para hoja Excel (max 31 chars, sin caracteres invalidos)."""
+    for c in ["\\", "/", "*", "?", ":", "[", "]"]:
+        nombre = nombre.replace(c, "_")
+    return nombre[:31]
 
+
+# ---------------------------------------------------------------------------
+# FORMATO EXCEL
+# ---------------------------------------------------------------------------
 
 def formatear_hoja_admin(writer, nombre_hoja: str,
-                         df_final: pd.DataFrame, es_patrimonio: bool) -> None:
-    """Formato visual: TOP 5 en amarillo, OTRAS en verde, header azul."""
+                         df_final: pd.DataFrame, es_patrimonio: bool,
+                         row_types: list) -> None:
+    """Formato visual: admins en azul, sub-filas en gris, TOP 5 en amarillo."""
     workbook = writer.book
     ws = writer.sheets[nombre_hoja]
 
@@ -225,6 +392,11 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
         "bold": True, "bg_color": "#E2EFDA", "border": 1,
         "valign": "vcenter", "font_size": 10,
     })
+    fmt_plazo_label = workbook.add_format({
+        "italic": True, "bg_color": "#F2F2F2", "border": 1,
+        "valign": "vcenter", "font_size": 9, "indent": 1,
+        "font_color": "#404040",
+    })
 
     # Formato numerico segun metrica
     num_fmt = "#,##0.00" if es_patrimonio else "#,##0"
@@ -242,28 +414,37 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
         "num_format": num_fmt, "border": 1, "align": "center",
         "valign": "vcenter", "font_size": 9, "bg_color": "#F0F7ED",
     })
+    fmt_num_plazo = workbook.add_format({
+        "num_format": num_fmt, "border": 1, "align": "center",
+        "valign": "vcenter", "font_size": 8, "bg_color": "#FAFAFA",
+        "font_color": "#505050",
+    })
 
     n_filas, n_cols = df_final.shape
 
     # --- Fila de encabezado ---
     ws.write(0, 0, "Administradora", fmt_header)
     for j, col in enumerate(df_final.columns):
-        col_str = col.strftime("%d/%m/%Y") if hasattr(col, "strftime") else str(col)
+        col_str = (
+            col.strftime("%d/%m/%Y") if hasattr(col, "strftime") else str(col)
+        )
         ws.write(0, j + 1, col_str, fmt_header)
 
     # --- Filas de datos ---
     for i in range(n_filas):
         nombre = str(df_final.index[i])
-        is_top5 = (nombre == "TOP 5")
-        is_otras = (nombre == "OTRAS")
+        tipo = row_types[i] if i < len(row_types) else "admin"
 
-        if is_top5:
+        if tipo == "top5":
             lbl_fmt = fmt_top5_label
             val_fmt = fmt_num_top5
-        elif is_otras:
+        elif tipo == "otras":
             lbl_fmt = fmt_otras_label
             val_fmt = fmt_num_otras
-        else:
+        elif tipo == "plazo":
+            lbl_fmt = fmt_plazo_label
+            val_fmt = fmt_num_plazo
+        else:  # admin
             lbl_fmt = fmt_admin
             val_fmt = fmt_num
 
@@ -276,17 +457,10 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
                 ws.write_number(i + 1, j + 1, val, val_fmt)
 
     # --- Anchos y paneles ---
-    ws.set_column(0, 0, 20)       # Administradora
+    ws.set_column(0, 0, 50)        # Administradora (ancho para sub-filas)
     ws.set_column(1, n_cols, 14)   # Fechas
     ws.freeze_panes(1, 1)          # Congelar encabezado + col admin
     ws.set_row(0, 35)
-
-
-def limpiar_nombre_hoja(nombre: str) -> str:
-    """Limpiar nombre para hoja Excel (max 31 chars, sin caracteres invalidos)."""
-    for c in ["\\", "/", "*", "?", ":", "[", "]"]:
-        nombre = nombre.replace(c, "_")
-    return nombre[:31]
 
 
 # ---------------------------------------------------------------------------
@@ -294,21 +468,26 @@ def limpiar_nombre_hoja(nombre: str) -> str:
 # ---------------------------------------------------------------------------
 
 def generar_reporte_visual() -> str | None:
-    """Generar reporte agrupado por administradora."""
+    """Generar reporte agrupado por administradora con sub-filas por plazo."""
     log.info("=" * 70)
-    log.info("REPORTE VISUAL — Agrupado por Administradora")
+    log.info("REPORTE VISUAL — Agrupado por Administradora + Plazo")
     log.info(f"Administradoras objetivo: {ADMIN_OBJETIVO}")
     log.info("=" * 70)
 
     # --- Buscar consolidado ---
     consolidado_path = encontrar_consolidado(OUTPUT_DIR)
     if consolidado_path is None:
-        log.error(f"No se encontro CONSOLIDADO_resumen_diario_*.xlsx en {OUTPUT_DIR}")
+        log.error(
+            f"No se encontro CONSOLIDADO_resumen_diario_*.xlsx en {OUTPUT_DIR}"
+        )
         return None
     log.info(f"Consolidado: {consolidado_path.name}")
 
     # --- Cargar catalogo ---
     catalogo = cargar_catalogo(OUTPUT_DIR)
+    col_nombre_fondo = None
+    if catalogo is not None:
+        col_nombre_fondo = encontrar_col_nombre_fondo(catalogo)
 
     # --- Leer hojas de datos ---
     xls = pd.ExcelFile(consolidado_path, engine="openpyxl")
@@ -366,7 +545,9 @@ def generar_reporte_visual() -> str | None:
             if col_par:
                 log.info(f"  Columna participes (fallback): '{col_par}'")
             else:
-                log.warning(f"  No se encontro columna de participes en '{hoja}'")
+                log.warning(
+                    f"  No se encontro columna de participes en '{hoja}'"
+                )
 
         if col_pat is None and col_par is None:
             log.warning(f"Sin metricas utiles en '{hoja}'. Saltando.")
@@ -375,36 +556,85 @@ def generar_reporte_visual() -> str | None:
         # Extraer RUC del nombre de archivo
         df["RUC"] = df["ARCHIVO_ORIGEN"].apply(extraer_ruc_de_archivo)
 
-        # Cruzar con catalogo para obtener administradora
+        # Cruzar con catalogo para obtener administradora Y nombre del fondo
         if catalogo is not None and "ruc" in catalogo.columns:
-            cols_cat = [c for c in ["ruc", "administradora"] if c in catalogo.columns]
+            cols_cat = ["ruc"]
+            rename_map = {"ruc": "RUC"}
+
+            if "administradora" in catalogo.columns:
+                cols_cat.append("administradora")
+                rename_map["administradora"] = "ADMIN_ORIG"
+
+            if col_nombre_fondo and col_nombre_fondo in catalogo.columns:
+                cols_cat.append(col_nombre_fondo)
+                rename_map[col_nombre_fondo] = "NOMBRE_FONDO"
+
             cat = catalogo[cols_cat].copy()
-            cat = cat.rename(columns={"ruc": "RUC", "administradora": "ADMIN_ORIG"})
+            cat = cat.rename(columns=rename_map)
             cat = cat.drop_duplicates(subset=["RUC"])
             df = df.merge(cat, on="RUC", how="left")
-            df["ADMIN_ORIG"] = df["ADMIN_ORIG"].fillna("Sin info")
+
+            if "ADMIN_ORIG" not in df.columns:
+                df["ADMIN_ORIG"] = "Sin info"
+            else:
+                df["ADMIN_ORIG"] = df["ADMIN_ORIG"].fillna("Sin info")
+
+            if "NOMBRE_FONDO" not in df.columns:
+                df["NOMBRE_FONDO"] = ""
+            else:
+                df["NOMBRE_FONDO"] = df["NOMBRE_FONDO"].fillna("")
         else:
             df["ADMIN_ORIG"] = "Sin catalogo"
+            df["NOMBRE_FONDO"] = ""
 
         # Clasificar en grupo (FIDEVAL / FIDUCIA / … / OTRAS)
         df["GRUPO_ADMIN"] = df["ADMIN_ORIG"].apply(clasificar_administradora)
 
+        # Clasificar plazo (Corto / Mediano / Largo / Otros)
+        df["PLAZO"] = df.apply(
+            lambda row: clasificar_plazo(
+                row.get("NOMBRE_FONDO", ""), row["GRUPO_ADMIN"]
+            ),
+            axis=1,
+        )
+
         # Estadisticas
         fondos_unicos = df["RUC"].nunique()
-        distribucion = df.drop_duplicates("RUC")["GRUPO_ADMIN"].value_counts().to_dict()
+        distribucion = (
+            df.drop_duplicates("RUC")["GRUPO_ADMIN"]
+            .value_counts().to_dict()
+        )
         log.info(f"  Fondos unicos: {fondos_unicos}")
         log.info(f"  Distribucion por grupo: {distribucion}")
+
+        # Distribucion por plazo para cada admin objetivo
+        for admin in ADMIN_OBJETIVO:
+            fondos_admin = df[df["GRUPO_ADMIN"] == admin].drop_duplicates("RUC")
+            if len(fondos_admin) > 0:
+                dist_plazo = fondos_admin["PLAZO"].value_counts().to_dict()
+                log.info(f"    {admin} plazos: {dist_plazo}")
+                # Mostrar fondos y su clasificacion
+                for _, fondo in fondos_admin.iterrows():
+                    log.info(
+                        f"      {fondo['NOMBRE_FONDO'][:50]:50s} "
+                        f"-> {fondo['PLAZO']}"
+                    )
 
         # Construir DataFrame estandarizado
         resultado = pd.DataFrame()
         resultado["FECHA"] = df[col_fecha]
         resultado["GRUPO_ADMIN"] = df["GRUPO_ADMIN"]
         resultado["RUC"] = df["RUC"]
+        resultado["PLAZO"] = df["PLAZO"]
 
         if col_pat:
-            resultado["PATRIMONIO"] = pd.to_numeric(df[col_pat], errors="coerce")
+            resultado["PATRIMONIO"] = pd.to_numeric(
+                df[col_pat], errors="coerce"
+            )
         if col_par:
-            resultado["PARTICIPES"] = pd.to_numeric(df[col_par], errors="coerce")
+            resultado["PARTICIPES"] = pd.to_numeric(
+                df[col_par], errors="coerce"
+            )
 
         frames.append(resultado)
 
@@ -450,34 +680,60 @@ def generar_reporte_visual() -> str | None:
         for col_metrica, nombre_hoja, es_patrimonio in metricas_config:
             log.info(f"\n--- Generando hoja: {nombre_hoja} ---")
 
-            # Agrupar por GRUPO_ADMIN + FECHA: sumar la metrica
-            agrupado = (
+            # == PIVOT POR ADMINISTRADORA (totales) ==
+            agrupado_admin = (
                 df_all
                 .dropna(subset=[col_metrica])
                 .groupby(["GRUPO_ADMIN", "FECHA"])[col_metrica]
                 .sum()
                 .reset_index()
             )
-
-            # Pivot: filas = GRUPO_ADMIN, columnas = FECHA
-            pivot = agrupado.pivot_table(
+            pivot_admin = agrupado_admin.pivot_table(
                 values=col_metrica,
                 index="GRUPO_ADMIN",
                 columns="FECHA",
                 aggfunc="sum",
             )
-            pivot = pivot.sort_index(axis=1)  # orden cronologico
+            pivot_admin = pivot_admin.sort_index(axis=1)
 
-            log.info(f"  Pivot base: {pivot.shape[0]} admins x {pivot.shape[1]} fechas")
-            log.info(f"  Admins en pivot: {list(pivot.index)}")
+            log.info(
+                f"  Pivot admin: {pivot_admin.shape[0]} admins x "
+                f"{pivot_admin.shape[1]} fechas"
+            )
+            log.info(f"  Admins en pivot: {list(pivot_admin.index)}")
 
-            # --- Construir tabla final con el orden solicitado ---
-            # 1) Las 5 administradoras objetivo (en orden)
-            # 2) TOP 5 = suma de las 5
-            # 3) OTRAS = suma del resto
+            # == PIVOT POR ADMINISTRADORA + PLAZO (sub-filas) ==
+            agrupado_plazo = (
+                df_all
+                .dropna(subset=[col_metrica])
+                .groupby(["GRUPO_ADMIN", "PLAZO", "FECHA"])[col_metrica]
+                .sum()
+                .reset_index()
+            )
+            pivot_plazo = agrupado_plazo.pivot_table(
+                values=col_metrica,
+                index=["GRUPO_ADMIN", "PLAZO"],
+                columns="FECHA",
+                aggfunc="sum",
+            )
+            if not pivot_plazo.empty:
+                pivot_plazo = pivot_plazo.sort_index(axis=1)
+
+            log.info(f"  Pivot plazo: {pivot_plazo.shape}")
+
+            # Asegurar mismas columnas (fechas) en ambos pivots
+            todas_fechas = pivot_admin.columns
+            if not pivot_plazo.empty:
+                pivot_plazo = pivot_plazo.reindex(columns=todas_fechas)
+
+            # --- Construir tabla final con sub-filas ---
             orden_objetivo = [a.upper() for a in ADMIN_OBJETIVO]
-            filas_encontradas = [a for a in orden_objetivo if a in pivot.index]
-            filas_no_encontradas = [a for a in orden_objetivo if a not in pivot.index]
+            filas_encontradas = [
+                a for a in orden_objetivo if a in pivot_admin.index
+            ]
+            filas_no_encontradas = [
+                a for a in orden_objetivo if a not in pivot_admin.index
+            ]
 
             if filas_no_encontradas:
                 log.warning(
@@ -487,24 +743,65 @@ def generar_reporte_visual() -> str | None:
 
             rows_list = []
             row_names = []
+            row_types = []
 
-            # Filas individuales de cada admin objetivo
             for admin in filas_encontradas:
-                rows_list.append(pivot.loc[admin].values)
+                # Fila principal de la administradora (TOTAL)
+                rows_list.append(pivot_admin.loc[admin].values)
                 row_names.append(admin)
+                row_types.append("admin")
 
-            # TOP 5 (suma de las encontradas)
+                # Sub-filas por plazo
+                clasificacion = CLASIFICACION_FONDOS.get(admin, {})
+                for plazo in ORDEN_PLAZOS:
+                    if (
+                        not pivot_plazo.empty
+                        and (admin, plazo) in pivot_plazo.index
+                    ):
+                        rows_list.append(
+                            pivot_plazo.loc[(admin, plazo)].values
+                        )
+                        detalle = clasificacion.get(
+                            plazo, {}
+                        ).get("detalle", "")
+                        if detalle:
+                            label = f"  {plazo} ({detalle})"
+                        else:
+                            label = f"  {plazo}"
+                        row_names.append(label)
+                        row_types.append("plazo")
+
+                # Sub-fila "Otros fondos" (fondos no clasificados en C/M/L)
+                if (
+                    not pivot_plazo.empty
+                    and (admin, "Otros") in pivot_plazo.index
+                ):
+                    rows_list.append(
+                        pivot_plazo.loc[(admin, "Otros")].values
+                    )
+                    row_names.append("  Otros fondos")
+                    row_types.append("plazo")
+
+            # TOP 5 (suma de las administradoras encontradas)
             if filas_encontradas:
-                top5_sum = pivot.loc[filas_encontradas].sum(axis=0).values
+                top5_sum = (
+                    pivot_admin.loc[filas_encontradas].sum(axis=0).values
+                )
                 rows_list.append(top5_sum)
                 row_names.append("TOP 5")
+                row_types.append("top5")
 
             # OTRAS (todo lo demas)
-            otras_admins = [a for a in pivot.index if a not in orden_objetivo]
+            otras_admins = [
+                a for a in pivot_admin.index if a not in orden_objetivo
+            ]
             if otras_admins:
-                otras_sum = pivot.loc[otras_admins].sum(axis=0).values
+                otras_sum = (
+                    pivot_admin.loc[otras_admins].sum(axis=0).values
+                )
                 rows_list.append(otras_sum)
                 row_names.append("OTRAS")
+                row_types.append("otras")
 
             if not rows_list:
                 log.warning(f"  Sin datos para '{nombre_hoja}'")
@@ -512,7 +809,7 @@ def generar_reporte_visual() -> str | None:
 
             df_final = pd.DataFrame(
                 rows_list,
-                columns=pivot.columns,
+                columns=todas_fechas,
                 index=row_names,
             )
 
@@ -536,29 +833,49 @@ def generar_reporte_visual() -> str | None:
 
             # Formato visual
             formatear_hoja_admin(
-                writer, nombre_hoja_limpio, df_final, es_patrimonio
+                writer, nombre_hoja_limpio, df_final, es_patrimonio,
+                row_types,
             )
             hojas_creadas += 1
 
         # --- Hoja INFO ---
         if hojas_creadas > 0:
+            # Contar fondos clasificados vs no clasificados
+            fondos_clasificados = df_all[
+                df_all["PLAZO"].isin(ORDEN_PLAZOS)
+            ]["RUC"].nunique()
+            fondos_no_clasificados = df_all[
+                ~df_all["PLAZO"].isin(ORDEN_PLAZOS)
+                & df_all["GRUPO_ADMIN"].isin(orden_objetivo)
+            ]["RUC"].nunique()
+
             info_data = {
                 "Parametro": [
                     "Fecha de generacion",
                     "Archivo consolidado",
                     "Catalogo de fondos",
+                    "Columna nombre fondo",
                     "Total fondos en datos",
                     "Total fechas en datos",
                     "Administradoras objetivo",
+                    "Fondos clasificados por plazo",
+                    "Fondos sin clasificar (en objetivo)",
                     "Hojas generadas",
                 ],
                 "Valor": [
                     datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     consolidado_path.name,
                     "Si" if catalogo is not None else "No disponible",
+                    (
+                        col_nombre_fondo
+                        if col_nombre_fondo
+                        else "No encontrada"
+                    ),
                     total_fondos,
                     total_fechas,
                     ", ".join(ADMIN_OBJETIVO),
+                    fondos_clasificados,
+                    fondos_no_clasificados,
                     hojas_creadas,
                 ],
             }
@@ -572,11 +889,52 @@ def generar_reporte_visual() -> str | None:
             })
             ws_info.write(
                 0, 0,
-                "REPORTE VISUAL — Agrupado por Administradora",
+                "REPORTE VISUAL — Agrupado por Administradora + Plazo",
                 fmt_titulo,
             )
-            ws_info.set_column(0, 0, 30)
+            ws_info.set_column(0, 0, 40)
             ws_info.set_column(1, 1, 60)
+
+            # --- Tabla de clasificacion de fondos por plazo ---
+            row_start = len(info_data["Parametro"]) + 4
+            fmt_seccion = writer.book.add_format({
+                "bold": True, "font_size": 12, "font_color": "#1F4E79",
+                "bottom": 2, "bottom_color": "#1F4E79",
+            })
+            ws_info.write(
+                row_start, 0,
+                "Clasificación de fondos por plazo", fmt_seccion,
+            )
+            ws_info.write(row_start, 1, "", fmt_seccion)
+
+            fmt_admin_info = writer.book.add_format({
+                "bold": True, "bg_color": "#D6E4F0", "border": 1,
+            })
+            fmt_plazo_info = writer.book.add_format({
+                "italic": True, "border": 1,
+            })
+            fmt_fondos_info = writer.book.add_format({
+                "border": 1, "text_wrap": True,
+            })
+
+            row_curr = row_start + 1
+            for admin in ADMIN_OBJETIVO:
+                if admin in CLASIFICACION_FONDOS:
+                    ws_info.write(row_curr, 0, admin, fmt_admin_info)
+                    ws_info.write(row_curr, 1, "", fmt_admin_info)
+                    row_curr += 1
+                    for plazo in ORDEN_PLAZOS:
+                        if plazo in CLASIFICACION_FONDOS[admin]:
+                            detalle = (
+                                CLASIFICACION_FONDOS[admin][plazo]["detalle"]
+                            )
+                            ws_info.write(
+                                row_curr, 0, f"  {plazo}", fmt_plazo_info
+                            )
+                            ws_info.write(
+                                row_curr, 1, detalle, fmt_fondos_info
+                            )
+                            row_curr += 1
 
     if hojas_creadas == 0:
         log.error("No se genero ninguna hoja de reporte")
