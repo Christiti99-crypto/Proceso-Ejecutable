@@ -1,0 +1,53 @@
+name: "Solo Reporte Visual"
+
+on:
+  workflow_dispatch:
+
+jobs:
+  reporte:
+    name: "Reporte Visual (standalone)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
+      - name: Crear directorios de datos
+        run: mkdir -p "BDD Final/resumen_diario"
+
+      - name: Descargar consolidado del ultimo pipeline exitoso
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: pipeline_resumen_diario.yml
+          name: datos-consolidado
+          path: BDD Final/resumen_diario/
+          search_artifacts: true
+
+      - name: Verificar archivos recibidos
+        run: |
+          echo "=== Consolidado ==="
+          find "BDD Final/resumen_diario/" -name "CONSOLIDADO_*.xlsx" -ls
+          echo ""
+          echo "=== Catalogo ==="
+          find "BDD Final/resumen_diario/" -name "fondos_vigentes.csv" -ls
+
+      - name: Generar reporte visual
+        run: python Scripts/04_reporte_visual.py
+
+      - name: Subir reporte visual
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reporte-visual
+          path: |
+            BDD Final/resumen_diario/REPORTE_VISUAL_*.xlsx
+          retention-days: 30
