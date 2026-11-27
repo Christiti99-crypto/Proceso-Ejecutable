@@ -481,12 +481,12 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
         "font_color": "#404040",
     })
     fmt_top5_lbl = workbook.add_format({
-        "bold": True, "bg_color": "#ED7D31", "font_color": "#FFFFFF",
+        "bold": True, "bg_color": "#2E75B6", "font_color": "#FFFFFF",
         "border": 2, "valign": "vcenter", "font_size": 11,
     })
     fmt_otras_lbl = workbook.add_format({
-        "bold": True, "bg_color": "#E2EFDA", "border": 1,
-        "valign": "vcenter", "font_size": 10,
+        "bold": True, "bg_color": "#9DC3E6", "font_color": "#1F3864",
+        "border": 1, "valign": "vcenter", "font_size": 10,
     })
     fmt_total_lbl = workbook.add_format({
         "bold": True, "bg_color": "#1F3864", "font_color": "#FFFFFF",
@@ -506,16 +506,16 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
     fmt_top5_num = workbook.add_format({
         "num_format": num_fmt_data, "border": 2, "align": "center",
         "valign": "vcenter", "font_size": 10, "bold": True,
-        "bg_color": "#FBE5D6",
+        "bg_color": "#D6E4F0",
     })
     fmt_otras_num = workbook.add_format({
         "num_format": num_fmt_data, "border": 1, "align": "center",
-        "valign": "vcenter", "font_size": 9, "bg_color": "#F0F7ED",
+        "valign": "vcenter", "font_size": 9, "bg_color": "#DEEBF7",
     })
     fmt_total_num = workbook.add_format({
         "num_format": num_fmt_data, "border": 2, "align": "center",
         "valign": "vcenter", "font_size": 10, "bold": True,
-        "bg_color": "#B4C6E7",
+        "bg_color": "#2E75B6", "font_color": "#FFFFFF",
     })
 
     # === FORMATOS DE VARIACION (verde positivo / rojo negativo + flechas) ===
