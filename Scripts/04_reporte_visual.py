@@ -2,7 +2,7 @@
 ###############################################################################
 # 04_reporte_visual.py
 # Reporte visual agrupado por Administradora — Resumen Diario SCVS
-# CON sub-filas por plazo: Corto / Mediano / Largo Plazo
+# CON sub-filas por plazo + variaciones + Market Share
 ###############################################################################
 #
 # ENTRADA:
@@ -20,19 +20,21 @@
 #       ANEFI    + sub-filas
 #       GENESIS  + sub-filas
 #       VANGUARDIA + sub-filas
-#       TOP 5 | OTRAS
-#     Columnas:
-#       Una por cada fecha de corte
+#       TOP 5 | OTRAS | TOTAL FONDOS
+#
+#     Columnas adicionales:
+#       Var Dia (abs + %) | Var Mes (abs + %) | Var Año (abs + %) | % Part.
 #
 # USO:
 #   python Scripts/04_reporte_visual.py
 #
 # REQUISITOS:
-#   pip install pandas openpyxl xlsxwriter
+#   pip install pandas openpyxl xlsxwriter numpy
 ###############################################################################
 
 import sys
 import logging
+import calendar
 from datetime import datetime
 from pathlib import Path
 
@@ -250,6 +252,70 @@ def clasificar_plazo(nombre_fondo: str, grupo_admin: str) -> str:
     return "Otros"
 
 
+def fecha_mas_cercana_antes(fechas, objetivo):
+    """Encontrar la fecha disponible mas cercana <= objetivo.
+
+    Util para encontrar el ultimo dia habil del mes/ano anterior,
+    ya que el ultimo dia calendario puede caer en fin de semana
+    y no tener datos reportados.
+    """
+    candidatas = [f for f in fechas if f <= objetivo]
+    return max(candidatas) if candidatas else None
+
+
+def determinar_fechas_referencia(fechas_sorted):
+    """Determinar fechas de referencia para variaciones.
+
+    - fecha_ref: penultima fecha (la ultima puede estar incompleta
+      porque no todos los fondos han reportado)
+    - fecha_prev: la fecha anterior a fecha_ref (variacion diaria)
+    - fecha_mes_ant: ultimo dia disponible del mes anterior
+    - fecha_anio_ant: ultimo dia disponible de diciembre del ano anterior
+
+    Returns:
+        tuple: (fecha_ref, fecha_prev, fecha_mes_ant, fecha_anio_ant)
+    """
+    if len(fechas_sorted) < 2:
+        fr = fechas_sorted[-1] if fechas_sorted else None
+        return fr, None, None, None
+
+    # Penultima fecha como referencia
+    fecha_ref = fechas_sorted[-2]
+
+    # Fecha anterior para variacion diaria
+    fecha_prev = fechas_sorted[-3] if len(fechas_sorted) >= 3 else None
+
+    # Fin de mes anterior a fecha_ref
+    yr, mn = fecha_ref.year, fecha_ref.month
+    if mn == 1:
+        target_mes = pd.Timestamp(yr - 1, 12, 31)
+    else:
+        ultimo_dia = calendar.monthrange(yr, mn - 1)[1]
+        target_mes = pd.Timestamp(yr, mn - 1, ultimo_dia)
+    fecha_mes_ant = fecha_mas_cercana_antes(fechas_sorted, target_mes)
+
+    # Fin de ano anterior (31/12)
+    target_anio = pd.Timestamp(yr - 1, 12, 31)
+    fecha_anio_ant = fecha_mas_cercana_antes(fechas_sorted, target_anio)
+
+    log.info("  Fechas referencia para variaciones:")
+    log.info(f"    fecha_ref       = {fecha_ref.strftime('%d/%m/%Y')}")
+    log.info(
+        f"    fecha_prev (dia)= "
+        f"{fecha_prev.strftime('%d/%m/%Y') if fecha_prev else 'N/D'}"
+    )
+    log.info(
+        f"    fecha_mes_ant   = "
+        f"{fecha_mes_ant.strftime('%d/%m/%Y') if fecha_mes_ant else 'N/D'}"
+    )
+    log.info(
+        f"    fecha_anio_ant  = "
+        f"{fecha_anio_ant.strftime('%d/%m/%Y') if fecha_anio_ant else 'N/D'}"
+    )
+
+    return fecha_ref, fecha_prev, fecha_mes_ant, fecha_anio_ant
+
+
 # ---------------------------------------------------------------------------
 # LECTURA DE DATOS DEL CONSOLIDADO
 # ---------------------------------------------------------------------------
@@ -336,9 +402,7 @@ def buscar_columna_metrica(columnas: list, keywords: list,
     candidatas = []
     for col in columnas:
         cl = col.lower()
-        # Verificar que contenga alguna keyword
         if any(kw.lower() in cl for kw in keywords):
-            # Verificar que NO contenga palabras excluidas
             if excluir and any(ex.lower() in cl for ex in excluir):
                 continue
             candidatas.append(col)
@@ -352,7 +416,6 @@ def buscar_columna_metrica(columnas: list, keywords: list,
             if pref in c.lower():
                 return c
 
-    # Si no, devolver la primera
     return candidatas[0]
 
 
@@ -369,98 +432,261 @@ def limpiar_nombre_hoja(nombre: str) -> str:
 
 def formatear_hoja_admin(writer, nombre_hoja: str,
                          df_final: pd.DataFrame, es_patrimonio: bool,
-                         row_types: list) -> None:
-    """Formato visual: admins en azul, sub-filas en gris, TOP 5 en amarillo."""
+                         row_types: list, n_fechas: int,
+                         extra_headers: list,
+                         parent_admin_idx_map: dict) -> None:
+    """Formato visual completo: fechas + variaciones + MS%.
+
+    Args:
+        writer: ExcelWriter
+        nombre_hoja: nombre de la hoja
+        df_final: DataFrame con fechas + columnas extra
+        es_patrimonio: True para formato decimal, False para entero
+        row_types: lista de tipos ("admin", "plazo", "top5", "otras", "total")
+        n_fechas: cantidad de columnas de fecha (las primeras n_fechas cols)
+        extra_headers: nombres de las columnas extra (variaciones + MS%)
+        parent_admin_idx_map: dict {idx_subfila: idx_admin_padre}
+    """
     workbook = writer.book
     ws = writer.sheets[nombre_hoja]
 
-    # --- Formatos ---
+    n_filas = df_final.shape[0]
+    num_fmt_data = "#,##0.00" if es_patrimonio else "#,##0"
+
+    # === FORMATOS DE ENCABEZADO ===
     fmt_header = workbook.add_format({
         "bold": True, "font_color": "#FFFFFF", "bg_color": "#1F4E79",
         "border": 1, "text_wrap": True, "align": "center",
         "valign": "vcenter", "font_size": 10,
     })
-    fmt_admin = workbook.add_format({
+    fmt_header_var = workbook.add_format({
+        "bold": True, "font_color": "#FFFFFF", "bg_color": "#2E75B6",
+        "border": 1, "text_wrap": True, "align": "center",
+        "valign": "vcenter", "font_size": 9,
+    })
+    fmt_header_ms = workbook.add_format({
+        "bold": True, "font_color": "#FFFFFF", "bg_color": "#548235",
+        "border": 1, "text_wrap": True, "align": "center",
+        "valign": "vcenter", "font_size": 9,
+    })
+
+    # === FORMATOS DE ETIQUETA (columna 0) ===
+    fmt_admin_lbl = workbook.add_format({
         "bold": True, "bg_color": "#D6E4F0", "border": 1,
         "valign": "vcenter", "font_size": 10,
     })
-    fmt_top5_label = workbook.add_format({
-        "bold": True, "bg_color": "#FFC000", "border": 2,
-        "valign": "vcenter", "font_size": 11,
-    })
-    fmt_otras_label = workbook.add_format({
-        "bold": True, "bg_color": "#E2EFDA", "border": 1,
-        "valign": "vcenter", "font_size": 10,
-    })
-    fmt_plazo_label = workbook.add_format({
+    fmt_plazo_lbl = workbook.add_format({
         "italic": True, "bg_color": "#F2F2F2", "border": 1,
         "valign": "vcenter", "font_size": 9, "indent": 1,
         "font_color": "#404040",
     })
+    fmt_top5_lbl = workbook.add_format({
+        "bold": True, "bg_color": "#FFC000", "border": 2,
+        "valign": "vcenter", "font_size": 11,
+    })
+    fmt_otras_lbl = workbook.add_format({
+        "bold": True, "bg_color": "#E2EFDA", "border": 1,
+        "valign": "vcenter", "font_size": 10,
+    })
+    fmt_total_lbl = workbook.add_format({
+        "bold": True, "bg_color": "#1F4E79", "font_color": "#FFFFFF",
+        "border": 2, "valign": "vcenter", "font_size": 11,
+    })
 
-    # Formato numerico segun metrica
-    num_fmt = "#,##0.00" if es_patrimonio else "#,##0"
-
-    fmt_num = workbook.add_format({
-        "num_format": num_fmt, "border": 1, "align": "center",
+    # === FORMATOS DE DATOS (columnas de fecha) ===
+    fmt_admin_num = workbook.add_format({
+        "num_format": num_fmt_data, "border": 1, "align": "center",
         "valign": "vcenter", "font_size": 9,
     })
-    fmt_num_top5 = workbook.add_format({
-        "num_format": num_fmt, "border": 2, "align": "center",
-        "valign": "vcenter", "font_size": 10, "bold": True,
-        "bg_color": "#FFF2CC",
-    })
-    fmt_num_otras = workbook.add_format({
-        "num_format": num_fmt, "border": 1, "align": "center",
-        "valign": "vcenter", "font_size": 9, "bg_color": "#F0F7ED",
-    })
-    fmt_num_plazo = workbook.add_format({
-        "num_format": num_fmt, "border": 1, "align": "center",
+    fmt_plazo_num = workbook.add_format({
+        "num_format": num_fmt_data, "border": 1, "align": "center",
         "valign": "vcenter", "font_size": 8, "bg_color": "#FAFAFA",
         "font_color": "#505050",
     })
+    fmt_top5_num = workbook.add_format({
+        "num_format": num_fmt_data, "border": 2, "align": "center",
+        "valign": "vcenter", "font_size": 10, "bold": True,
+        "bg_color": "#FFF2CC",
+    })
+    fmt_otras_num = workbook.add_format({
+        "num_format": num_fmt_data, "border": 1, "align": "center",
+        "valign": "vcenter", "font_size": 9, "bg_color": "#F0F7ED",
+    })
+    fmt_total_num = workbook.add_format({
+        "num_format": num_fmt_data, "border": 2, "align": "center",
+        "valign": "vcenter", "font_size": 10, "bold": True,
+        "bg_color": "#D6E4F0",
+    })
 
-    n_filas, n_cols = df_final.shape
+    # === FORMATOS DE VARIACION (verde positivo / rojo negativo) ===
+    def _make_var_fmt(bg, font_c, bold=False, pct=False):
+        if pct:
+            nf = "+0.00%;-0.00%;0.00%"
+        else:
+            nf = f"+{num_fmt_data};-{num_fmt_data};{num_fmt_data}"
+        return workbook.add_format({
+            "num_format": nf, "border": 1, "align": "center",
+            "valign": "vcenter", "font_size": 8, "bold": bold,
+            "bg_color": bg, "font_color": font_c,
+        })
 
-    # --- Fila de encabezado ---
+    # Normal
+    fmt_var_pos = _make_var_fmt("#C6EFCE", "#006100")
+    fmt_var_neg = _make_var_fmt("#FFC7CE", "#9C0006")
+    fmt_var_neu = _make_var_fmt("#F2F2F2", "#808080")
+    # Bold (para TOP5 / TOTAL)
+    fmt_var_pos_b = _make_var_fmt("#C6EFCE", "#006100", bold=True)
+    fmt_var_neg_b = _make_var_fmt("#FFC7CE", "#9C0006", bold=True)
+    fmt_var_neu_b = _make_var_fmt("#F2F2F2", "#808080", bold=True)
+    # Porcentual normal
+    fmt_var_pos_p = _make_var_fmt("#C6EFCE", "#006100", pct=True)
+    fmt_var_neg_p = _make_var_fmt("#FFC7CE", "#9C0006", pct=True)
+    fmt_var_neu_p = _make_var_fmt("#F2F2F2", "#808080", pct=True)
+    # Porcentual bold
+    fmt_var_pos_pb = _make_var_fmt("#C6EFCE", "#006100", bold=True, pct=True)
+    fmt_var_neg_pb = _make_var_fmt("#FFC7CE", "#9C0006", bold=True, pct=True)
+    fmt_var_neu_pb = _make_var_fmt("#F2F2F2", "#808080", bold=True, pct=True)
+
+    # === FORMATOS MARKET SHARE ===
+    fmt_ms = workbook.add_format({
+        "num_format": "0.0%", "border": 1, "align": "center",
+        "valign": "vcenter", "font_size": 9, "bg_color": "#E2EFDA",
+        "font_color": "#375623",
+    })
+    fmt_ms_bold = workbook.add_format({
+        "num_format": "0.0%", "border": 2, "align": "center",
+        "valign": "vcenter", "font_size": 10, "bold": True,
+        "bg_color": "#C6E0B4", "font_color": "#375623",
+    })
+    fmt_ms_plazo = workbook.add_format({
+        "num_format": "0.0%", "border": 1, "align": "center",
+        "valign": "vcenter", "font_size": 8, "italic": True,
+        "bg_color": "#F0F7ED", "font_color": "#548235",
+    })
+
+    # === HELPERS ===
+    def _get_label_fmt(tipo):
+        if tipo == "top5":
+            return fmt_top5_lbl
+        elif tipo == "otras":
+            return fmt_otras_lbl
+        elif tipo == "total":
+            return fmt_total_lbl
+        elif tipo == "plazo":
+            return fmt_plazo_lbl
+        else:
+            return fmt_admin_lbl
+
+    def _get_data_fmt(tipo):
+        if tipo == "top5":
+            return fmt_top5_num
+        elif tipo == "otras":
+            return fmt_otras_num
+        elif tipo == "total":
+            return fmt_total_num
+        elif tipo == "plazo":
+            return fmt_plazo_num
+        else:
+            return fmt_admin_num
+
+    def _is_bold_row(tipo):
+        return tipo in ("top5", "total")
+
+    def _write_var_cell(row_xl, col_xl, val, bold, is_pct):
+        """Escribir celda de variacion con formato verde/rojo."""
+        if pd.isna(val):
+            ws.write(row_xl, col_xl, "",
+                     fmt_var_neu_b if bold else fmt_var_neu)
+            return
+        if is_pct:
+            if val > 0:
+                f = fmt_var_pos_pb if bold else fmt_var_pos_p
+            elif val < 0:
+                f = fmt_var_neg_pb if bold else fmt_var_neg_p
+            else:
+                f = fmt_var_neu_pb if bold else fmt_var_neu_p
+        else:
+            if val > 0:
+                f = fmt_var_pos_b if bold else fmt_var_pos
+            elif val < 0:
+                f = fmt_var_neg_b if bold else fmt_var_neg
+            else:
+                f = fmt_var_neu_b if bold else fmt_var_neu
+        ws.write_number(row_xl, col_xl, val, f)
+
+    # === ESCRIBIR ENCABEZADOS (fila 0) ===
     ws.write(0, 0, "Administradora", fmt_header)
-    for j, col in enumerate(df_final.columns):
+
+    # Columnas de fecha
+    for j in range(n_fechas):
+        col_val = df_final.columns[j]
         col_str = (
-            col.strftime("%d/%m/%Y") if hasattr(col, "strftime") else str(col)
+            col_val.strftime("%d/%m/%Y")
+            if hasattr(col_val, "strftime") else str(col_val)
         )
         ws.write(0, j + 1, col_str, fmt_header)
 
-    # --- Filas de datos ---
+    # Columnas extra (variaciones + MS%)
+    for k, hdr in enumerate(extra_headers):
+        col_xl = n_fechas + k + 1
+        is_ms = (k == len(extra_headers) - 1)  # ultima col es MS%
+        ws.write(0, col_xl, hdr, fmt_header_ms if is_ms else fmt_header_var)
+
+    # === ESCRIBIR DATOS ===
     for i in range(n_filas):
         nombre = str(df_final.index[i])
         tipo = row_types[i] if i < len(row_types) else "admin"
+        bold = _is_bold_row(tipo)
+        row_xl = i + 1
 
-        if tipo == "top5":
-            lbl_fmt = fmt_top5_label
-            val_fmt = fmt_num_top5
-        elif tipo == "otras":
-            lbl_fmt = fmt_otras_label
-            val_fmt = fmt_num_otras
-        elif tipo == "plazo":
-            lbl_fmt = fmt_plazo_label
-            val_fmt = fmt_num_plazo
-        else:  # admin
-            lbl_fmt = fmt_admin
-            val_fmt = fmt_num
+        # Columna 0: etiqueta
+        ws.write(row_xl, 0, nombre, _get_label_fmt(tipo))
 
-        ws.write(i + 1, 0, nombre, lbl_fmt)
-        for j in range(n_cols):
+        # Columnas de FECHA (1..n_fechas)
+        data_fmt = _get_data_fmt(tipo)
+        for j in range(n_fechas):
             val = df_final.iloc[i, j]
             if pd.isna(val):
-                ws.write(i + 1, j + 1, "", val_fmt)
+                ws.write(row_xl, j + 1, "", data_fmt)
             else:
-                ws.write_number(i + 1, j + 1, val, val_fmt)
+                ws.write_number(row_xl, j + 1, val, data_fmt)
 
-    # --- Anchos y paneles ---
-    ws.set_column(0, 0, 50)        # Administradora (ancho para sub-filas)
-    ws.set_column(1, n_cols, 14)   # Fechas
-    ws.freeze_panes(1, 1)          # Congelar encabezado + col admin
-    ws.set_row(0, 35)
+        # Columnas EXTRA (variaciones + MS%)
+        for k in range(len(extra_headers)):
+            col_df_idx = n_fechas + k
+            col_xl = n_fechas + k + 1
+            val = df_final.iloc[i, col_df_idx]
+            is_last = (k == len(extra_headers) - 1)
+
+            if is_last:
+                # === Columna MS% ===
+                if tipo == "plazo":
+                    mf = fmt_ms_plazo
+                elif tipo in ("top5", "total"):
+                    mf = fmt_ms_bold
+                else:
+                    mf = fmt_ms
+                if pd.isna(val):
+                    ws.write(row_xl, col_xl, "", mf)
+                else:
+                    ws.write_number(row_xl, col_xl, val, mf)
+            else:
+                # === Columna de variacion ===
+                # Patron: abs, %, abs, %, abs, % (pares)
+                is_pct = (k % 2 == 1)
+                _write_var_cell(row_xl, col_xl, val, bold, is_pct)
+
+    # === ANCHOS DE COLUMNA Y PANELES ===
+    ws.set_column(0, 0, 50)             # Administradora
+    ws.set_column(1, n_fechas, 14)      # Fechas
+    for k in range(len(extra_headers)):
+        is_last = (k == len(extra_headers) - 1)
+        ws.set_column(
+            n_fechas + k + 1, n_fechas + k + 1,
+            12 if is_last else 15,
+        )
+    ws.freeze_panes(1, 1)
+    ws.set_row(0, 42)
 
 
 # ---------------------------------------------------------------------------
@@ -468,9 +694,9 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
 # ---------------------------------------------------------------------------
 
 def generar_reporte_visual() -> str | None:
-    """Generar reporte agrupado por administradora con sub-filas por plazo."""
+    """Generar reporte por administradora + plazo + variaciones + MS%."""
     log.info("=" * 70)
-    log.info("REPORTE VISUAL — Agrupado por Administradora + Plazo")
+    log.info("REPORTE VISUAL — Administradora + Plazo + Variaciones + MS%")
     log.info(f"Administradoras objetivo: {ADMIN_OBJETIVO}")
     log.info("=" * 70)
 
@@ -538,7 +764,6 @@ def generar_reporte_visual() -> str | None:
         if col_par:
             log.info(f"  Columna participes: '{col_par}'")
         else:
-            # Fallback: buscar sin excluir
             col_par = buscar_columna_metrica(
                 list(df.columns), KW_PARTICIPES
             )
@@ -598,7 +823,7 @@ def generar_reporte_visual() -> str | None:
             axis=1,
         )
 
-        # Estadisticas
+        # Estadisticas de clasificacion
         fondos_unicos = df["RUC"].nunique()
         distribucion = (
             df.drop_duplicates("RUC")["GRUPO_ADMIN"]
@@ -607,13 +832,11 @@ def generar_reporte_visual() -> str | None:
         log.info(f"  Fondos unicos: {fondos_unicos}")
         log.info(f"  Distribucion por grupo: {distribucion}")
 
-        # Distribucion por plazo para cada admin objetivo
         for admin in ADMIN_OBJETIVO:
             fondos_admin = df[df["GRUPO_ADMIN"] == admin].drop_duplicates("RUC")
             if len(fondos_admin) > 0:
                 dist_plazo = fondos_admin["PLAZO"].value_counts().to_dict()
                 log.info(f"    {admin} plazos: {dist_plazo}")
-                # Mostrar fondos y su clasificacion
                 for _, fondo in fondos_admin.iterrows():
                     log.info(
                         f"      {fondo['NOMBRE_FONDO'][:50]:50s} "
@@ -647,7 +870,7 @@ def generar_reporte_visual() -> str | None:
     total_fondos = df_all["RUC"].nunique()
     total_fechas = df_all["FECHA"].nunique()
     log.info(f"\n{'=' * 50}")
-    log.info(f"DATOS COMBINADOS")
+    log.info("DATOS COMBINADOS")
     log.info(f"  Filas totales: {len(df_all):,}")
     log.info(f"  Fondos unicos: {total_fondos}")
     log.info(f"  Fechas unicas: {total_fechas}")
@@ -700,7 +923,6 @@ def generar_reporte_visual() -> str | None:
                 f"  Pivot admin: {pivot_admin.shape[0]} admins x "
                 f"{pivot_admin.shape[1]} fechas"
             )
-            log.info(f"  Admins en pivot: {list(pivot_admin.index)}")
 
             # == PIVOT POR ADMINISTRADORA + PLAZO (sub-filas) ==
             agrupado_plazo = (
@@ -719,14 +941,17 @@ def generar_reporte_visual() -> str | None:
             if not pivot_plazo.empty:
                 pivot_plazo = pivot_plazo.sort_index(axis=1)
 
-            log.info(f"  Pivot plazo: {pivot_plazo.shape}")
-
             # Asegurar mismas columnas (fechas) en ambos pivots
-            todas_fechas = pivot_admin.columns
+            todas_fechas = pivot_admin.columns.tolist()
             if not pivot_plazo.empty:
                 pivot_plazo = pivot_plazo.reindex(columns=todas_fechas)
 
-            # --- Construir tabla final con sub-filas ---
+            # --- Fechas de referencia para variaciones ---
+            fechas_sorted = sorted(todas_fechas)
+            fecha_ref, fecha_prev, fecha_mes_ant, fecha_anio_ant = \
+                determinar_fechas_referencia(fechas_sorted)
+
+            # --- Construir filas de la tabla ---
             orden_objetivo = [a.upper() for a in ADMIN_OBJETIVO]
             filas_encontradas = [
                 a for a in orden_objetivo if a in pivot_admin.index
@@ -737,16 +962,18 @@ def generar_reporte_visual() -> str | None:
 
             if filas_no_encontradas:
                 log.warning(
-                    f"  Administradoras no encontradas en datos: "
+                    f"  Administradoras no encontradas: "
                     f"{filas_no_encontradas}"
                 )
 
             rows_list = []
             row_names = []
             row_types = []
+            parent_admin_idx_map = {}  # idx subfila -> idx admin padre
 
             for admin in filas_encontradas:
                 # Fila principal de la administradora (TOTAL)
+                admin_row_idx = len(rows_list)
                 rows_list.append(pivot_admin.loc[admin].values)
                 row_names.append(admin)
                 row_types.append("admin")
@@ -758,6 +985,7 @@ def generar_reporte_visual() -> str | None:
                         not pivot_plazo.empty
                         and (admin, plazo) in pivot_plazo.index
                     ):
+                        parent_admin_idx_map[len(rows_list)] = admin_row_idx
                         rows_list.append(
                             pivot_plazo.loc[(admin, plazo)].values
                         )
@@ -771,11 +999,12 @@ def generar_reporte_visual() -> str | None:
                         row_names.append(label)
                         row_types.append("plazo")
 
-                # Sub-fila "Otros fondos" (fondos no clasificados en C/M/L)
+                # Sub-fila "Otros fondos" (fondos no clasificados)
                 if (
                     not pivot_plazo.empty
                     and (admin, "Otros") in pivot_plazo.index
                 ):
+                    parent_admin_idx_map[len(rows_list)] = admin_row_idx
                     rows_list.append(
                         pivot_plazo.loc[(admin, "Otros")].values
                     )
@@ -803,23 +1032,119 @@ def generar_reporte_visual() -> str | None:
                 row_names.append("OTRAS")
                 row_types.append("otras")
 
+            # TOTAL FONDOS (suma de TODOS)
+            total_values = pivot_admin.sum(axis=0).values
+            rows_list.append(total_values)
+            row_names.append("TOTAL FONDOS")
+            row_types.append("total")
+
             if not rows_list:
                 log.warning(f"  Sin datos para '{nombre_hoja}'")
                 continue
 
+            # DataFrame con columnas de fecha
             df_final = pd.DataFrame(
                 rows_list,
                 columns=todas_fechas,
                 index=row_names,
             )
+            n_fechas = len(todas_fechas)
 
             log.info(
-                f"  Tabla final: {df_final.shape[0]} filas x "
-                f"{df_final.shape[1]} fechas"
+                f"  Tabla base: {df_final.shape[0]} filas x "
+                f"{n_fechas} fechas"
             )
+
+            # ============================================================
+            # COLUMNAS EXTRA: VARIACIONES + MARKET SHARE
+            # ============================================================
+            extra_headers = []
+
+            def _add_variation(fr, fp, label_short):
+                """Agregar variacion absoluta + porcentual al df_final."""
+                if fr is None or fp is None:
+                    return
+                if fr not in df_final.columns or fp not in df_final.columns:
+                    return
+
+                ref_vals = df_final[fr].copy()
+                prev_vals = df_final[fp].copy()
+
+                # Variacion absoluta
+                var_abs = ref_vals - prev_vals
+                hdr_abs = (
+                    f"Var {label_short}\n"
+                    f"({fr.strftime('%d/%m')} vs "
+                    f"{fp.strftime('%d/%m')})"
+                )
+                df_final[hdr_abs] = var_abs
+                extra_headers.append(hdr_abs)
+
+                # Variacion porcentual
+                prev_safe = prev_vals.replace(0, np.nan)
+                var_pct = (ref_vals - prev_vals) / prev_safe.abs()
+                hdr_pct = f"Var {label_short} %"
+                df_final[hdr_pct] = var_pct
+                extra_headers.append(hdr_pct)
+
+            _add_variation(fecha_ref, fecha_prev, "Día")
+            _add_variation(fecha_ref, fecha_mes_ant, "Mes")
+            _add_variation(fecha_ref, fecha_anio_ant, "Año")
+
+            # --- Columna MS% / Concentracion ---
+            ms_header = (
+                f"% Part.\n({fecha_ref.strftime('%d/%m/%Y')})"
+                if fecha_ref else "% Part."
+            )
+
+            # Encontrar el indice de la fila TOTAL FONDOS
+            total_row_idx = row_names.index("TOTAL FONDOS")
+            total_ref_val = (
+                df_final.iloc[total_row_idx][fecha_ref]
+                if fecha_ref and fecha_ref in todas_fechas
+                else np.nan
+            )
+
+            ms_values = []
+            for i, tipo in enumerate(row_types):
+                if fecha_ref is None or fecha_ref not in todas_fechas:
+                    ms_values.append(np.nan)
+                    continue
+
+                ref_val = df_final.iloc[i][fecha_ref]
+
+                if tipo == "total":
+                    # TOTAL FONDOS = 100%
+                    ms_values.append(1.0)
+                elif tipo == "plazo":
+                    # Concentracion: plazo / total admin padre
+                    admin_idx = parent_admin_idx_map.get(i)
+                    if admin_idx is not None:
+                        admin_val = df_final.iloc[admin_idx][fecha_ref]
+                        if pd.notna(admin_val) and admin_val != 0:
+                            ms_values.append(ref_val / admin_val)
+                        else:
+                            ms_values.append(np.nan)
+                    else:
+                        ms_values.append(np.nan)
+                else:
+                    # Market share: admin (o top5/otras) / total mercado
+                    if pd.notna(total_ref_val) and total_ref_val != 0:
+                        ms_values.append(ref_val / total_ref_val)
+                    else:
+                        ms_values.append(np.nan)
+
+            df_final[ms_header] = ms_values
+            extra_headers.append(ms_header)
+
+            log.info(
+                f"  Columnas extra: {len(extra_headers)} "
+                f"({', '.join(h.split(chr(10))[0] for h in extra_headers)})"
+            )
+            log.info(f"  Tabla final: {df_final.shape}")
             log.info(f"  Filas: {list(df_final.index)}")
 
-            # Escribir a Excel (sin formato default de pandas)
+            # --- Escribir a Excel ---
             nombre_hoja_limpio = limpiar_nombre_hoja(nombre_hoja)
             df_final.to_excel(
                 writer,
@@ -831,22 +1156,23 @@ def generar_reporte_visual() -> str | None:
                 index=False,
             )
 
-            # Formato visual
+            # Formato visual completo
             formatear_hoja_admin(
                 writer, nombre_hoja_limpio, df_final, es_patrimonio,
-                row_types,
+                row_types, n_fechas, extra_headers, parent_admin_idx_map,
             )
             hojas_creadas += 1
 
         # --- Hoja INFO ---
         if hojas_creadas > 0:
-            # Contar fondos clasificados vs no clasificados
             fondos_clasificados = df_all[
                 df_all["PLAZO"].isin(ORDEN_PLAZOS)
             ]["RUC"].nunique()
             fondos_no_clasificados = df_all[
                 ~df_all["PLAZO"].isin(ORDEN_PLAZOS)
-                & df_all["GRUPO_ADMIN"].isin(orden_objetivo)
+                & df_all["GRUPO_ADMIN"].isin(
+                    [a.upper() for a in ADMIN_OBJETIVO]
+                )
             ]["RUC"].nunique()
 
             info_data = {
@@ -860,6 +1186,7 @@ def generar_reporte_visual() -> str | None:
                     "Administradoras objetivo",
                     "Fondos clasificados por plazo",
                     "Fondos sin clasificar (en objetivo)",
+                    "Fecha referencia variaciones",
                     "Hojas generadas",
                 ],
                 "Valor": [
@@ -876,6 +1203,10 @@ def generar_reporte_visual() -> str | None:
                     ", ".join(ADMIN_OBJETIVO),
                     fondos_clasificados,
                     fondos_no_clasificados,
+                    (
+                        fecha_ref.strftime("%d/%m/%Y")
+                        if fecha_ref else "N/D"
+                    ),
                     hojas_creadas,
                 ],
             }
@@ -889,7 +1220,7 @@ def generar_reporte_visual() -> str | None:
             })
             ws_info.write(
                 0, 0,
-                "REPORTE VISUAL — Agrupado por Administradora + Plazo",
+                "REPORTE VISUAL — Administradora + Plazo + Variaciones + MS%",
                 fmt_titulo,
             )
             ws_info.set_column(0, 0, 40)
@@ -935,6 +1266,62 @@ def generar_reporte_visual() -> str | None:
                                 row_curr, 1, detalle, fmt_fondos_info
                             )
                             row_curr += 1
+
+            # --- Notas sobre columnas nuevas ---
+            row_curr += 2
+            fmt_nota_titulo = writer.book.add_format({
+                "bold": True, "font_size": 12, "font_color": "#1F4E79",
+                "bottom": 2, "bottom_color": "#1F4E79",
+            })
+            ws_info.write(
+                row_curr, 0, "Notas sobre columnas", fmt_nota_titulo,
+            )
+            ws_info.write(row_curr, 1, "", fmt_nota_titulo)
+            row_curr += 1
+
+            notas = [
+                (
+                    "Var Día / Var Día %",
+                    "Variación diaria: penúltima fecha vs la anterior. "
+                    "Se usa la penúltima porque la última fecha puede "
+                    "estar incompleta (no todos los fondos reportaron).",
+                ),
+                (
+                    "Var Mes / Var Mes %",
+                    "Variación mensual: fecha referencia vs último día "
+                    "hábil disponible del mes anterior.",
+                ),
+                (
+                    "Var Año / Var Año %",
+                    "Variación anual: fecha referencia vs último día "
+                    "hábil disponible de diciembre del año anterior.",
+                ),
+                (
+                    "% Part. (Administradora)",
+                    "Market Share: patrimonio de la administradora / "
+                    "total del mercado × 100.",
+                ),
+                (
+                    "% Part. (Sub-fila plazo)",
+                    "Concentración: patrimonio del plazo / "
+                    "total de la administradora × 100.",
+                ),
+                (
+                    "TOTAL FONDOS",
+                    "Suma de TODOS los fondos del mercado "
+                    "(TOP 5 + OTRAS). Referencia: ~3,500 MM.",
+                ),
+            ]
+            fmt_nota_lbl = writer.book.add_format({
+                "bold": True, "border": 1,
+            })
+            fmt_nota_txt = writer.book.add_format({
+                "border": 1, "text_wrap": True,
+            })
+            for lbl, txt in notas:
+                ws_info.write(row_curr, 0, lbl, fmt_nota_lbl)
+                ws_info.write(row_curr, 1, txt, fmt_nota_txt)
+                row_curr += 1
 
     if hojas_creadas == 0:
         log.error("No se genero ninguna hoja de reporte")
