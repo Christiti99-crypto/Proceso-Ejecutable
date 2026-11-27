@@ -3,6 +3,10 @@ name: "Solo Reporte Visual"
 on:
   workflow_dispatch:
 
+permissions:
+  actions: read
+  contents: read
+
 jobs:
   reporte:
     name: "Reporte Visual (standalone)"
