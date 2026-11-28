@@ -33,6 +33,7 @@
 ###############################################################################
 
 import sys
+import re
 import logging
 import calendar
 from datetime import datetime
@@ -221,13 +222,57 @@ def extraer_ruc_de_archivo(nombre_archivo: str) -> str:
 
 
 def clasificar_administradora(nombre_admin: str) -> str:
-    """Clasificar administradora: una de las 5 objetivo o su nombre real."""
+    """Clasificar administradora: una de las 5 objetivo o su nombre real.
+
+    Usa verificación de límite de palabra para evitar que 'FIDUCIA'
+    coincida con 'FIDUCIARIA' (falso positivo por substring).
+    """
     nombre_upper = str(nombre_admin).upper().strip()
     for admin in ADMIN_OBJETIVO:
-        if admin.upper() in nombre_upper:
-            return admin.upper()
-    # Devolver el nombre real (no "OTRAS") para mantener cada admin separada
-    return nombre_upper if nombre_upper and nombre_upper != "NAN" else "SIN INFO"
+        admin_up = admin.upper()
+        idx = nombre_upper.find(admin_up)
+        if idx != -1:
+            # Verificar que NO es parte de una palabra más larga
+            end_pos = idx + len(admin_up)
+            if end_pos >= len(nombre_upper) or not nombre_upper[end_pos].isalpha():
+                return admin_up
+    # Devolver nombre CORTO limpio para mantener cada admin separada
+    nombre_corto = _limpiar_nombre_admin(nombre_upper)
+    return nombre_corto if nombre_corto and nombre_corto != "NAN" else "SIN INFO"
+
+
+def _limpiar_nombre_admin(nombre_upper: str) -> str:
+    """Extraer nombre corto de administradora quitando sufijos genéricos.
+
+    Ejemplo:
+      'ZION ADMINISTRADORA DE FONDOS Y FIDEICOMISOS S.A.' -> 'ZION'
+      'ADMINISTRADORA DE FONDOS ADMUNIFONDOS S.A. (...)' -> 'ADMUNIFONDOS'
+      'FIDUCIARIA ATLÁNTIDA FIDUTLAN ADMIN...' -> 'FIDUTLAN'
+    """
+    # Mapeo manual para nombres difíciles de acortar automáticamente
+    MAPEO_NOMBRES = {
+        "ADMINISTRADORA DE FONDOS ADMUNIFONDOS": "ADMUNIFONDOS",
+        "FIDUCIARIA ATLÁNTIDA FIDUTLAN": "FIDUTLAN",
+        "FIDUCIARIA ATLANTIDA FIDUTLAN": "FIDUTLAN",
+        "ADMINISTRADORA DE FONDOS DE INVERSION Y FIDEICOMISOS FUTURA, FUTURFID": "FUTURFID",
+        "ADMINISTRADORA DE FONDOS DE INVERSION Y FIDEICOMISOS FUTURA FUTURFID": "FUTURFID",
+        "HOPE ADMINISTRADORA DE FONDOS Y FIDEICOMISOS FIDUHOPE": "FIDUHOPE",
+        "MAXIMIZA ADMINISTRADORA DE FONDOS Y FIDEICOMISOS MAXFONDOS": "MAXFONDOS",
+        "PLUSFONDOS FIDUCIARIA": "PLUSFONDOS",
+        "VANGUARDIA ADMINISTRADORA DE FONDOS Y FIDEICOMISOS VANGUARDFONDOS": "VANGUARDFONDOS",
+    }
+    # Revisar mapeo primero
+    for patron, corto in MAPEO_NOMBRES.items():
+        if patron in nombre_upper:
+            return corto
+    # Limpieza genérica: quitar " ADMINISTRADORA DE FONDOS..." y " S.A."
+    nombre = nombre_upper
+    # Quitar desde "ADMINISTRADORA DE FONDOS" en adelante
+    nombre = re.split(r"\s+ADMINISTRADORA\s+DE\s+FONDOS", nombre)[0]
+    # Quitar sufijos legales
+    nombre = re.sub(r"\s+S\.?\s*A\.?\s*$", "", nombre)
+    nombre = nombre.strip()
+    return nombre if nombre else nombre_upper
 
 
 def clasificar_plazo(nombre_fondo: str, grupo_admin: str) -> str:
