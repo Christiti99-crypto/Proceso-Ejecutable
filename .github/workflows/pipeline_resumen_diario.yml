@@ -8,6 +8,12 @@ on:
     # 2da ejecucion: 02:30 Ecuador = 07:30 UTC (continua fondos faltantes)
     - cron: "30 7 * * 1-5"
 
+# Permiso para que dawidd6/action-download-artifact pueda
+# buscar artifacts de ejecuciones anteriores del workflow
+permissions:
+  actions: read
+  contents: read
+
 jobs:
   # =====================================================
   # JOB 1: SCRAPING - Descargar los 92 fondos del portal
