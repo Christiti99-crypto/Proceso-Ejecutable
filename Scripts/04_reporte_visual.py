@@ -20,7 +20,7 @@
 #       ANEFI    + sub-filas
 #       GENESIS  + sub-filas
 #       VANGUARDIA + sub-filas
-#       TOP 5 OTRAS (5 mayores no-objetivo) | RESTO OTRAS | TOTAL FONDOS
+#       TOP 5 (5 mayores no-objetivo) | OTRAS Aseguradoras | TOTAL FONDOS
 #
 #     Columnas adicionales:
 #       Var Dia (abs + %) | Var Mes (abs + %) | Var Año (abs + %) | % Part.
@@ -1055,7 +1055,7 @@ def generar_reporte_visual() -> str | None:
                         pivot_admin.loc[top_n_admins].sum(axis=0).values
                     )
                     rows_list.append(top5_sum)
-                    row_names.append(f"TOP {N_TOP_OTRAS} OTRAS")
+                    row_names.append(f"TOP {N_TOP_OTRAS}")
                     row_types.append("top5")
 
                 if resto_admins:
@@ -1063,7 +1063,7 @@ def generar_reporte_visual() -> str | None:
                         pivot_admin.loc[resto_admins].sum(axis=0).values
                     )
                     rows_list.append(otras_sum)
-                    row_names.append("RESTO OTRAS")
+                    row_names.append("OTRAS Aseguradoras")
                     row_types.append("otras")
                 elif not top_n_admins:
                     # No hay ninguna otra administradora
@@ -1346,20 +1346,20 @@ def generar_reporte_visual() -> str | None:
                     "total de la administradora × 100.",
                 ),
                 (
-                    f"TOP {N_TOP_OTRAS} OTRAS",
+                    f"TOP {N_TOP_OTRAS}",
                     f"Suma de las {N_TOP_OTRAS} administradoras más "
                     "grandes que NO son las 5 objetivo, ordenadas "
                     "por patrimonio descendente.",
                 ),
                 (
-                    "RESTO OTRAS",
+                    "OTRAS Aseguradoras",
                     "Suma de las administradoras restantes después "
                     f"del TOP {N_TOP_OTRAS} no-objetivo.",
                 ),
                 (
                     "TOTAL FONDOS",
                     "Suma de TODOS los fondos del mercado "
-                    "(5 objetivo + TOP OTRAS + RESTO OTRAS).",
+                    "(5 objetivo + TOP 5 + OTRAS Aseguradoras).",
                 ),
             ]
             fmt_nota_lbl = writer.book.add_format({
