@@ -221,12 +221,13 @@ def extraer_ruc_de_archivo(nombre_archivo: str) -> str:
 
 
 def clasificar_administradora(nombre_admin: str) -> str:
-    """Clasificar administradora: una de las 5 objetivo o 'OTRAS'."""
+    """Clasificar administradora: una de las 5 objetivo o su nombre real."""
     nombre_upper = str(nombre_admin).upper().strip()
     for admin in ADMIN_OBJETIVO:
         if admin.upper() in nombre_upper:
             return admin.upper()
-    return "OTRAS"
+    # Devolver el nombre real (no "OTRAS") para mantener cada admin separada
+    return nombre_upper if nombre_upper and nombre_upper != "NAN" else "SIN INFO"
 
 
 def clasificar_plazo(nombre_fondo: str, grupo_admin: str) -> str:
