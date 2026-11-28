@@ -20,7 +20,7 @@
 #       ANEFI    + sub-filas
 #       GENESIS  + sub-filas
 #       VANGUARDIA + sub-filas
-#       TOP 5 | OTRAS | TOTAL FONDOS
+#       TOP 5 OTRAS (5 mayores no-objetivo) | RESTO OTRAS | TOTAL FONDOS
 #
 #     Columnas adicionales:
 #       Var Dia (abs + %) | Var Mes (abs + %) | Var Año (abs + %) | % Part.
@@ -62,6 +62,9 @@ KW_PARTICIPES_EXCLUIR = ["nuevo", "retirad", "retiro"]
 
 # Orden de plazos para sub-filas
 ORDEN_PLAZOS = ["Corto Plazo", "Mediano Plazo", "Largo Plazo"]
+
+# Cuantas administradoras NO-objetivo mostrar en "TOP 5 OTRAS"
+N_TOP_OTRAS = 5
 
 # ---------------------------------------------------------------------------
 # CLASIFICACION DE FONDOS POR PLAZO
@@ -1016,26 +1019,57 @@ def generar_reporte_visual() -> str | None:
                     row_names.append("  Otros fondos")
                     row_types.append("plazo")
 
-            # TOP 5 (suma de las administradoras encontradas)
-            if filas_encontradas:
-                top5_sum = (
-                    pivot_admin.loc[filas_encontradas].sum(axis=0).values
-                )
-                rows_list.append(top5_sum)
-                row_names.append("TOP 5")
-                row_types.append("top5")
-
-            # OTRAS (todo lo demas)
-            otras_admins = [
+            # ---------------------------------------------------------
+            # TOP N_TOP_OTRAS y OTRAS (administradoras NO-objetivo)
+            # ---------------------------------------------------------
+            # Separar administradoras que NO son las 5 objetivo
+            otras_admins_all = [
                 a for a in pivot_admin.index if a not in orden_objetivo
             ]
-            if otras_admins:
-                otras_sum = (
-                    pivot_admin.loc[otras_admins].sum(axis=0).values
+
+            if otras_admins_all:
+                # Ordenar por patrimonio/participes de la ULTIMA fecha
+                # disponible (descendente) para identificar las mas grandes
+                ultima_fecha = todas_fechas[-1] if todas_fechas else None
+                if ultima_fecha is not None:
+                    otras_sorted = (
+                        pivot_admin.loc[otras_admins_all, ultima_fecha]
+                        .sort_values(ascending=False)
+                        .index.tolist()
+                    )
+                else:
+                    otras_sorted = otras_admins_all
+
+                # TOP N_TOP_OTRAS: las N mas grandes NO-objetivo
+                top_n_admins = otras_sorted[:N_TOP_OTRAS]
+                resto_admins = otras_sorted[N_TOP_OTRAS:]
+
+                log.info(
+                    f"  No-objetivo ({len(otras_admins_all)}): "
+                    f"TOP {N_TOP_OTRAS} = {top_n_admins}, "
+                    f"OTRAS = {resto_admins}"
                 )
-                rows_list.append(otras_sum)
-                row_names.append("OTRAS")
-                row_types.append("otras")
+
+                if top_n_admins:
+                    top5_sum = (
+                        pivot_admin.loc[top_n_admins].sum(axis=0).values
+                    )
+                    rows_list.append(top5_sum)
+                    row_names.append(f"TOP {N_TOP_OTRAS} OTRAS")
+                    row_types.append("top5")
+
+                if resto_admins:
+                    otras_sum = (
+                        pivot_admin.loc[resto_admins].sum(axis=0).values
+                    )
+                    rows_list.append(otras_sum)
+                    row_names.append("RESTO OTRAS")
+                    row_types.append("otras")
+                elif not top_n_admins:
+                    # No hay ninguna otra administradora
+                    pass
+            else:
+                log.info("  No hay administradoras fuera del objetivo")
 
             # TOTAL FONDOS (suma de TODOS)
             total_values = pivot_admin.sum(axis=0).values
@@ -1312,9 +1346,20 @@ def generar_reporte_visual() -> str | None:
                     "total de la administradora × 100.",
                 ),
                 (
+                    f"TOP {N_TOP_OTRAS} OTRAS",
+                    f"Suma de las {N_TOP_OTRAS} administradoras más "
+                    "grandes que NO son las 5 objetivo, ordenadas "
+                    "por patrimonio descendente.",
+                ),
+                (
+                    "RESTO OTRAS",
+                    "Suma de las administradoras restantes después "
+                    f"del TOP {N_TOP_OTRAS} no-objetivo.",
+                ),
+                (
                     "TOTAL FONDOS",
                     "Suma de TODOS los fondos del mercado "
-                    "(TOP 5 + OTRAS). Referencia: ~3,500 MM.",
+                    "(5 objetivo + TOP OTRAS + RESTO OTRAS).",
                 ),
             ]
             fmt_nota_lbl = writer.book.add_format({
