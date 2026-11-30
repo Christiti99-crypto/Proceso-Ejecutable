@@ -64,6 +64,10 @@ KW_PARTICIPES_EXCLUIR = ["nuevo", "retirad", "retiro"]
 # Orden de plazos para sub-filas
 ORDEN_PLAZOS = ["Corto Plazo", "Mediano Plazo", "Largo Plazo"]
 
+# Encabezado institucional Fideval
+ENCABEZADO_FILAS = 4   # filas 0-3: logo + título + subtítulo + separador
+LOGO_FILENAME = "logo_fideval.png"
+
 # ---------------------------------------------------------------------------
 # CLASIFICACION DE FONDOS POR PLAZO
 # ---------------------------------------------------------------------------
@@ -476,11 +480,104 @@ def limpiar_nombre_hoja(nombre: str) -> str:
 # FORMATO EXCEL
 # ---------------------------------------------------------------------------
 
+def escribir_encabezado(workbook, ws, total_cols: int,
+                        fecha_ref_str: str, titulo_hoja: str,
+                        logo_path: Path | None = None) -> None:
+    """Escribir encabezado institucional Fideval en las primeras filas.
+
+    Estructura:
+      Fila 0: [LOGO]  FIDEVAL S.A.
+      Fila 1: [LOGO]  Administradora de Fondos y Fideicomisos
+      Fila 2: [LOGO]  Informe — {titulo_hoja} | Fecha: DD/MM/YYYY | Fuente: SCVS
+      Fila 3: ───── separador ─────
+
+    Args:
+        workbook: xlsxwriter Workbook
+        ws: xlsxwriter Worksheet
+        total_cols: numero total de columnas de datos (sin contar col 0)
+        fecha_ref_str: fecha de referencia formateada
+        titulo_hoja: nombre descriptivo de la hoja (ej: "Patrimonio Total")
+        logo_path: ruta al PNG del logo (opcional)
+    """
+    azul_fideval = "#1F3864"
+    last_col = total_cols  # ultima columna (0-indexed)
+
+    # --- Formatos ---
+    fmt_empresa = workbook.add_format({
+        "bold": True, "font_size": 16, "font_color": azul_fideval,
+        "valign": "vcenter", "align": "left",
+    })
+    fmt_subtitulo = workbook.add_format({
+        "font_size": 11, "font_color": azul_fideval,
+        "valign": "vcenter", "align": "left", "italic": True,
+    })
+    fmt_info = workbook.add_format({
+        "font_size": 10, "font_color": "#404040",
+        "valign": "vcenter", "align": "left",
+    })
+    fmt_separador = workbook.add_format({
+        "bottom": 2, "bottom_color": azul_fideval,
+    })
+
+    # --- Alturas de fila ---
+    ws.set_row(0, 30)   # FIDEVAL S.A.
+    ws.set_row(1, 20)   # Subtitulo
+    ws.set_row(2, 18)   # Info informe
+    ws.set_row(3, 6)    # Separador (linea delgada)
+
+    # --- Logo ---
+    if logo_path and logo_path.exists():
+        ws.insert_image(0, 0, str(logo_path), {
+            "x_scale": 0.28,
+            "y_scale": 0.28,
+            "x_offset": 5,
+            "y_offset": 2,
+            "object_position": 1,
+        })
+        log.info(f"  Logo insertado: {logo_path.name}")
+    else:
+        # Sin logo: escribir texto en A1
+        ws.write(0, 0, "", fmt_empresa)
+        if logo_path:
+            log.warning(
+                f"  Logo no encontrado: {logo_path} — "
+                f"encabezado sin logo"
+            )
+
+    # --- Textos (columnas B en adelante) ---
+    if last_col >= 2:
+        ws.merge_range(0, 1, 0, last_col, "FIDEVAL S.A.", fmt_empresa)
+        ws.merge_range(
+            1, 1, 1, last_col,
+            "Administradora de Fondos y Fideicomisos", fmt_subtitulo,
+        )
+        info_line = (
+            f"Informe de Administradoras — {titulo_hoja}"
+            f"  |  Fecha: {fecha_ref_str}"
+            f"  |  Fuente: SCVS"
+        )
+        ws.merge_range(2, 1, 2, last_col, info_line, fmt_info)
+    else:
+        # Pocas columnas: escribir sin merge
+        ws.write(0, 1, "FIDEVAL S.A.", fmt_empresa)
+        ws.write(1, 1, "Administradora de Fondos y Fideicomisos", fmt_subtitulo)
+        ws.write(
+            2, 1,
+            f"Informe — {titulo_hoja} | {fecha_ref_str} | SCVS",
+            fmt_info,
+        )
+
+    # --- Separador (fila 3) ---
+    for c in range(last_col + 1):
+        ws.write(3, c, "", fmt_separador)
+
+
 def formatear_hoja_admin(writer, nombre_hoja: str,
                          df_final: pd.DataFrame, es_patrimonio: bool,
                          row_types: list, n_fechas: int,
                          extra_headers: list,
-                         parent_admin_idx_map: dict) -> None:
+                         parent_admin_idx_map: dict,
+                         header_offset: int = 0) -> None:
     """Formato visual completo: fechas + variaciones + MS%.
 
     Args:
@@ -665,8 +762,9 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
                 f = fmt_var_neu_b if bold else fmt_var_neu
         ws.write_number(row_xl, col_xl, val, f)
 
-    # === ESCRIBIR ENCABEZADOS (fila 0) ===
-    ws.write(0, 0, "Administradora", fmt_header)
+    # === ESCRIBIR ENCABEZADOS (fila header_offset) ===
+    hdr_row = header_offset
+    ws.write(hdr_row, 0, "Administradora", fmt_header)
 
     # Columnas de fecha
     for j in range(n_fechas):
@@ -675,20 +773,20 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
             col_val.strftime("%d/%m/%Y")
             if hasattr(col_val, "strftime") else str(col_val)
         )
-        ws.write(0, j + 1, col_str, fmt_header)
+        ws.write(hdr_row, j + 1, col_str, fmt_header)
 
     # Columnas extra (variaciones + MS%)
     for k, hdr in enumerate(extra_headers):
         col_xl = n_fechas + k + 1
         is_ms = (k == len(extra_headers) - 1)  # ultima col es MS%
-        ws.write(0, col_xl, hdr, fmt_header_ms if is_ms else fmt_header_var)
+        ws.write(hdr_row, col_xl, hdr, fmt_header_ms if is_ms else fmt_header_var)
 
     # === ESCRIBIR DATOS ===
     for i in range(n_filas):
         nombre = str(df_final.index[i])
         tipo = row_types[i] if i < len(row_types) else "admin"
         bold = _is_bold_row(tipo)
-        row_xl = i + 1
+        row_xl = i + 1 + header_offset
 
         # Columna 0: etiqueta
         ws.write(row_xl, 0, nombre, _get_label_fmt(tipo))
@@ -736,8 +834,8 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
             n_fechas + k + 1, n_fechas + k + 1,
             12 if is_last else 15,
         )
-    ws.freeze_panes(1, 1)
-    ws.set_row(0, 42)
+    ws.freeze_panes(header_offset + 1, 1)
+    ws.set_row(header_offset, 42)
 
 
 # ---------------------------------------------------------------------------
@@ -1214,17 +1312,30 @@ def generar_reporte_visual() -> str | None:
             df_final.to_excel(
                 writer,
                 sheet_name=nombre_hoja_limpio,
-                startrow=0,
+                startrow=ENCABEZADO_FILAS,
                 startcol=0,
                 merge_cells=False,
                 header=False,
                 index=False,
             )
 
-            # Formato visual completo
+            # Formato visual completo (con offset por encabezado)
             formatear_hoja_admin(
                 writer, nombre_hoja_limpio, df_final, es_patrimonio,
                 row_types, n_fechas, extra_headers, parent_admin_idx_map,
+                header_offset=ENCABEZADO_FILAS,
+            )
+
+            # Encabezado institucional Fideval
+            fecha_ref_str = (
+                fecha_ref.strftime("%d/%m/%Y") if fecha_ref else "N/D"
+            )
+            total_cols = n_fechas + len(extra_headers)
+            logo_path = BASE_DIR / "assets" / LOGO_FILENAME
+            escribir_encabezado(
+                writer.book, writer.sheets[nombre_hoja_limpio],
+                total_cols, fecha_ref_str, nombre_hoja,
+                logo_path=logo_path,
             )
             hojas_creadas += 1
 
