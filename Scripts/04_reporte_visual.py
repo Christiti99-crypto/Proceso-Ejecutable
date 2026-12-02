@@ -1068,7 +1068,7 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
 
     # Formato monetario en millones (MM)
     NUM_MM = '#,##0,, "MM"'
-    NUM_MM_VAR = '+#,##0,, "MM";-#,##0,, "MM";0 "MM"'
+    NUM_MM_VAR = '+#,##0.00,, "MM";-#,##0.00,, "MM";0.00 "MM"'
 
     # Tabla datos — filas alternas
     def _fmt_row(bg: str, bold: bool = False, num: str = NUM_MM,
@@ -1410,55 +1410,57 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     ws.write_number(row, len(all_cats) + 1, total_mercado, fmt_total_num)
     row += 1
 
-    # --- Gráfico: Barras Apiladas por Categoría ---
-    # Solo las top 5 categorías con más patrimonio + el resto
-    chart_stack = workbook.add_chart({"type": "bar", "subtype": "stacked"})
+    # --- Gráfico: Pastel (Pie) por Categoría de Plazo ---
+    # Escribir datos auxiliares para el pie (totales por categoría)
+    pie_cat_start_row = tbl2_end + 3
+    cats_con_datos = []
     for ci, cat in enumerate(all_cats):
-        col_data = ci + 1
-        color_i = COLORES_CAT[ci] if ci < len(COLORES_CAT) else "#9E9E9E"
-        # Solo agregar si la categoría tiene datos
         total_cat = pivot_cat[cat].sum()
-        if total_cat <= 0:
-            continue
-        chart_stack.add_series({
-            "name":       cat,
-            "categories": [ws_name, tbl2_start, 0, tbl2_end, 0],
-            "values":     [ws_name, tbl2_start, col_data, tbl2_end, col_data],
-            "fill":       {"color": color_i},
-            "border":     {"color": color_i},
-            "gap":        80,
-        })
+        if total_cat > 0:
+            cats_con_datos.append((cat, total_cat, ci))
 
-    chart_stack.set_title({
+    # Escribir datos auxiliares ocultos para el pie chart
+    for idx, (cat, total_cat, ci) in enumerate(cats_con_datos):
+        ws.write(pie_cat_start_row + idx, 8, cat)      # nombres
+        ws.write_number(pie_cat_start_row + idx, 9, total_cat)  # valores
+    pie_cat_end_row = pie_cat_start_row + len(cats_con_datos) - 1
+
+    chart_pie_cat = workbook.add_chart({"type": "pie"})
+    chart_pie_cat.add_series({
+        "name":       "Composición por Categoría",
+        "categories": [ws_name, pie_cat_start_row, 8, pie_cat_end_row, 8],
+        "values":     [ws_name, pie_cat_start_row, 9, pie_cat_end_row, 9],
+        "points": [
+            {"fill": {"color": COLORES_CAT[item[2]] if item[2] < len(COLORES_CAT)
+                       else "#9E9E9E"}}
+            for item in cats_con_datos
+        ],
+        "data_labels": {
+            "percentage": True,
+            "category":   True,
+            "separator":  "\n",
+            "font":       {"size": 8, "color": GRIS_TEXTO},
+        },
+    })
+    chart_pie_cat.set_title({
         "name": "Composición por Categoría de Plazo",
         "name_font": {"size": 11, "bold": True, "color": AZUL_OSCURO},
     })
-    chart_stack.set_x_axis({
-        "num_format": '#,##0,, "MM"',
-        "major_gridlines": {"visible": True, "line": {"color": "#E4E7EC"}},
-        "line": {"color": "#E4E7EC"},
-        "label_font": {"size": 8, "color": GRIS_TEXTO},
-    })
-    chart_stack.set_y_axis({
-        "reverse": True,
-        "line": {"none": True},
-        "label_font": {"size": 8, "color": GRIS_TEXTO},
-    })
-    chart_stack.set_legend({
+    chart_pie_cat.set_legend({
         "position": "bottom",
         "font": {"size": 7, "color": GRIS_TEXTO},
     })
-    chart_stack.set_size({"width": 780, "height": 420})
-    chart_stack.set_chartarea({
+    chart_pie_cat.set_size({"width": 580, "height": 420})
+    chart_pie_cat.set_chartarea({
         "border": {"none": True},
-        "fill": {"none": True},
+        "fill":   {"none": True},
     })
-    chart_stack.set_plotarea({
+    chart_pie_cat.set_plotarea({
         "border": {"none": True},
-        "fill": {"none": True},
+        "fill":   {"none": True},
     })
 
-    ws.insert_chart(row + 1, 0, chart_stack, {"x_offset": 15})
+    ws.insert_chart(row + 1, 0, chart_pie_cat, {"x_offset": 15})
     row += 25
 
     # ================================================================
@@ -1663,74 +1665,55 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
         ws.write_number(row, 5, pct_total, fmt_total_pct)
         row += 1
 
-        # --- Gráfico Variación Diaria: barras (solo filas admin) ---
-        # Recolectar filas de admin para el chart
-        admin_rows_for_chart = []
-        scan = tbl3_start
-        for i, admin in enumerate(admins_orden):
-            admin_rows_for_chart.append(scan)
-            # Contar sub-filas de categoría escritas para esta admin
-            n_subcats = 0
-            for cat in all_cats_list:
-                cat_ref_v = 0.0
-                if (admin, cat) in _pat_ref_idx.index:
-                    cat_ref_v = _pat_ref_idx.loc[(admin, cat), "PATRIMONIO"]
-                    if hasattr(cat_ref_v, "__iter__"):
-                        cat_ref_v = float(cat_ref_v.sum())
-                cat_prev_v = 0.0
-                if pat_prev_cat is not None and (admin, cat) in pat_prev_cat.index:
-                    cat_prev_v = float(pat_prev_cat.loc[(admin, cat)])
-                if cat_ref_v != 0 or cat_prev_v != 0:
-                    n_subcats += 1
-            scan += 1 + n_subcats
+        # --- Gráfico Pastel (Pie): Patrimonio por Administradora ---
+        # Escribir datos auxiliares ocultos para el pie chart
+        pie_var_start = tbl3_end + 3
+        admins_con_pat = [(adm, pat_admin.get(adm, 0)) for adm in admins_orden
+                          if pat_admin.get(adm, 0) > 0]
+        for idx, (adm, pat_val) in enumerate(admins_con_pat):
+            ws.write(pie_var_start + idx, 8, adm)
+            ws.write_number(pie_var_start + idx, 9, pat_val)
+        pie_var_end = pie_var_start + len(admins_con_pat) - 1
 
-        chart_var = workbook.add_chart({"type": "bar"})
-        # Crear series individualmente para las filas de admin
-        for idx, arow in enumerate(admin_rows_for_chart):
-            chart_var.add_series({
-                "name":       [ws_name, arow, 1],
-                "categories": [ws_name, arow, 1, arow, 1],
-                "values":     [ws_name, arow, 4, arow, 4],
-                "fill":       {"color": COLORES_DOUGHNUT[
+        chart_pie_var = workbook.add_chart({"type": "pie"})
+        chart_pie_var.add_series({
+            "name":       "Patrimonio por Administradora",
+            "categories": [ws_name, pie_var_start, 8, pie_var_end, 8],
+            "values":     [ws_name, pie_var_start, 9, pie_var_end, 9],
+            "points": [
+                {"fill": {"color": COLORES_DOUGHNUT[
                     idx % len(COLORES_DOUGHNUT)
-                ]},
-                "border":     {"color": COLORES_DOUGHNUT[
-                    idx % len(COLORES_DOUGHNUT)
-                ]},
-                "gap":        60,
-            })
-
-        chart_var.set_title({
+                ]}}
+                for idx in range(len(admins_con_pat))
+            ],
+            "data_labels": {
+                "percentage": True,
+                "category":   True,
+                "separator":  "\n",
+                "font":       {"size": 7, "color": GRIS_TEXTO},
+            },
+        })
+        chart_pie_var.set_title({
             "name": (
-                f"Variación Diaria ({fecha_ref.strftime('%d/%m')} vs "
-                f"{fecha_prev.strftime('%d/%m')})"
+                f"Patrimonio por Administradora "
+                f"({fecha_ref.strftime('%d/%m/%Y')})"
             ),
             "name_font": {"size": 11, "bold": True, "color": AZUL_OSCURO},
         })
-        chart_var.set_x_axis({
-            "num_format": '#,##0,, "MM"',
-            "major_gridlines": {
-                "visible": True, "line": {"color": "#E4E7EC"},
-            },
-            "line": {"color": "#E4E7EC"},
-            "label_font": {"size": 8, "color": GRIS_TEXTO},
+        chart_pie_var.set_legend({
+            "position": "right",
+            "font": {"size": 7, "color": GRIS_TEXTO},
         })
-        chart_var.set_y_axis({
-            "reverse": True,
-            "line": {"none": True},
-            "label_font": {"size": 8, "color": GRIS_TEXTO},
-        })
-        chart_var.set_legend({"none": True})
-        chart_var.set_size({"width": 580, "height": 420})
-        chart_var.set_chartarea({
+        chart_pie_var.set_size({"width": 580, "height": 420})
+        chart_pie_var.set_chartarea({
             "border": {"none": True},
-            "fill": {"none": True},
+            "fill":   {"none": True},
         })
-        chart_var.set_plotarea({
+        chart_pie_var.set_plotarea({
             "border": {"none": True},
-            "fill": {"none": True},
+            "fill":   {"none": True},
         })
-        ws.insert_chart(tbl3_start, 7, chart_var, {"x_offset": 10})
+        ws.insert_chart(tbl3_start, 7, chart_pie_var, {"x_offset": 10})
 
         # Outline settings
         ws.outline_settings(True, False, False, False)
