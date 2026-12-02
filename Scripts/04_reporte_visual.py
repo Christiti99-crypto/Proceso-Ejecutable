@@ -530,36 +530,50 @@ def limpiar_nombre_hoja(nombre: str) -> str:
 def escribir_encabezado(workbook, ws, total_cols: int,
                         fecha_ref_str: str, titulo_hoja: str,
                         logo_path: Path | None = None) -> None:
-    """Escribir encabezado institucional Fideval en las primeras filas.
+    """Escribir encabezado institucional Fideval — diseño limpio.
 
     Estructura:
       Fila 0: [LOGO]  FIDEVAL S.A.
       Fila 1: [LOGO]  Administradora de Fondos y Fideicomisos
-      Fila 2: [LOGO]  Informe — {titulo_hoja} | Fecha | Fuente: SCVS
-      Fila 3: ───── separador ─────
+      Fila 2: [LOGO]  {titulo_hoja} · Datos al {fecha} · Fuente: SCVS
+      Fila 3: ───── separador azul ─────
     """
-    last_col = total_cols
+    last_col = max(total_cols, 6)
 
+    # --- Franja superior azul (fila 0) ---
     fmt_empresa = workbook.add_format({
-        "bold": True, "font_size": 16, "font_color": AZUL_FIDEVAL,
+        "bold": True, "font_size": 16, "font_color": "#FFFFFF",
+        "bg_color": AZUL_FIDEVAL,
         "valign": "vcenter", "align": "left",
     })
     fmt_subtitulo = workbook.add_format({
-        "font_size": 11, "font_color": AZUL_FIDEVAL,
+        "font_size": 11, "font_color": "#B4C7E7",
+        "bg_color": AZUL_FIDEVAL,
         "valign": "vcenter", "align": "left", "italic": True,
     })
     fmt_info = workbook.add_format({
-        "font_size": 10, "font_color": "#404040",
+        "font_size": 10, "font_color": "#667085",
         "valign": "vcenter", "align": "left",
+        "bg_color": "#F0F4F8",
     })
     fmt_separador = workbook.add_format({
-        "bottom": 2, "bottom_color": AZUL_FIDEVAL,
+        "bottom": 3, "bottom_color": AZUL_MEDIO,
+        "bg_color": "#F0F4F8",
     })
+    # Relleno azul para celdas vacías en filas 0-1
+    fmt_bg_azul = workbook.add_format({"bg_color": AZUL_FIDEVAL})
+    fmt_bg_info = workbook.add_format({"bg_color": "#F0F4F8"})
 
-    ws.set_row(0, 30)
+    ws.set_row(0, 32)
     ws.set_row(1, 20)
-    ws.set_row(2, 18)
-    ws.set_row(3, 6)
+    ws.set_row(2, 20)
+    ws.set_row(3, 4)
+
+    # Rellenar fondo azul en toda la fila 0 y 1
+    for c in range(last_col + 1):
+        ws.write(0, c, "", fmt_bg_azul)
+        ws.write(1, c, "", fmt_bg_azul)
+        ws.write(2, c, "", fmt_bg_info)
 
     if logo_path and logo_path.exists():
         ws.insert_image(0, 0, str(logo_path), {
@@ -573,26 +587,24 @@ def escribir_encabezado(workbook, ws, total_cols: int,
         if logo_path:
             log.warning(f"  Logo no encontrado: {logo_path}")
 
-    if last_col >= 2:
-        ws.merge_range(0, 1, 0, last_col, "FIDEVAL S.A.", fmt_empresa)
+    merge_end = min(last_col, 12)  # No mergear 2978 columnas
+
+    if merge_end >= 2:
+        ws.merge_range(0, 1, 0, merge_end, "FIDEVAL S.A.", fmt_empresa)
         ws.merge_range(
-            1, 1, 1, last_col,
+            1, 1, 1, merge_end,
             "Administradora de Fondos y Fideicomisos", fmt_subtitulo,
         )
+        ahora_str = datetime.now().strftime("%d/%m/%Y %H:%M")
         info_line = (
-            f"Informe de Administradoras — {titulo_hoja}"
-            f"  |  Fecha: {fecha_ref_str}"
-            f"  |  Fuente: SCVS"
+            f"{titulo_hoja}  ·  Datos al {fecha_ref_str}"
+            f"  ·  Generado {ahora_str}  ·  Fuente: SCVS"
         )
-        ws.merge_range(2, 1, 2, last_col, info_line, fmt_info)
+        ws.merge_range(2, 1, 2, merge_end, info_line, fmt_info)
     else:
         ws.write(0, 1, "FIDEVAL S.A.", fmt_empresa)
         ws.write(1, 1, "Administradora de Fondos y Fideicomisos", fmt_subtitulo)
-        ws.write(
-            2, 1,
-            f"Informe — {titulo_hoja} | {fecha_ref_str} | SCVS",
-            fmt_info,
-        )
+        ws.write(2, 1, f"{titulo_hoja} · {fecha_ref_str} · SCVS", fmt_info)
 
     for c in range(last_col + 1):
         ws.write(3, c, "", fmt_separador)
@@ -604,18 +616,18 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
                          extra_headers: list,
                          parent_admin_idx_map: dict,
                          header_offset: int = 0) -> None:
-    """Formato visual: fechas + variaciones + MS%.
+    """Formato visual moderno: fechas + variaciones + MS%.
 
-    Args:
-        writer: ExcelWriter
-        nombre_hoja: nombre de la hoja
-        df_final: DataFrame con fechas + columnas extra
-        es_patrimonio: True para formato decimal, False para entero
-        row_types: lista de tipos ("admin", "categoria", "total")
-        n_fechas: cantidad de columnas de fecha
-        extra_headers: nombres de las columnas extra (variaciones + MS%)
-        parent_admin_idx_map: dict {idx_subfila: idx_admin_padre}
-        header_offset: filas de encabezado antes de los datos
+    Diseño:
+      - Encabezado azul oscuro con tipografía blanca
+      - Filas admin: fondo gris suave, bold
+      - Filas categoría: agrupadas (outline), indent, fondo alterno
+      - Fila TOTAL: azul oscuro sólido
+      - Variaciones: verde/rojo con flechas
+      - Market Share: verde suave
+      - Freeze panes: col 0 (Administradora) + fila header
+      - Sub-filas colapsables (Excel outline groups)
+      - Gridlines ocultas, bordes sutiles
     """
     workbook = writer.book
     ws = writer.sheets[nombre_hoja]
@@ -623,55 +635,77 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
     n_filas = df_final.shape[0]
     num_fmt_data = "#,##0.00" if es_patrimonio else "#,##0"
 
+    # === PALETA ===
+    _AO = AZUL_FIDEVAL       # #1F3864 azul oscuro
+    _AM = AZUL_MEDIO         # #2E75B6 azul medio
+    _BG1 = "#FFFFFF"          # fondo fila par
+    _BG2 = "#F5F7FA"          # fondo fila impar (gris muy suave)
+    _BG_ADMIN = "#E8EDF3"     # fondo fila admin
+    _BG_CAT = "#F9FAFB"       # fondo fila categoría
+    _BORDE = "#E4E7EC"        # borde sutil
+    _GRIS_T = "#344054"       # texto gris
+    _GRIS_S = "#667085"       # texto gris suave (categorías)
+    _VERDE = "#12B76A"        # positivo
+    _ROJO = "#F04438"         # negativo
+    _VERDE_BG = "#ECFDF3"     # fondo verde suave
+    _ROJO_BG = "#FEF3F2"      # fondo rojo suave
+    _VERDE_MS = "#E8F5E9"     # fondo market share
+
     # === FORMATOS DE ENCABEZADO ===
-    fmt_header = workbook.add_format({
-        "bold": True, "font_color": "#FFFFFF", "bg_color": AZUL_FIDEVAL,
-        "border": 1, "text_wrap": True, "align": "center",
-        "valign": "vcenter", "font_size": 10,
-    })
-    fmt_header_var = workbook.add_format({
-        "bold": True, "font_color": "#FFFFFF", "bg_color": AZUL_MEDIO,
-        "border": 1, "text_wrap": True, "align": "center",
-        "valign": "vcenter", "font_size": 9,
-    })
-    fmt_header_ms = workbook.add_format({
-        "bold": True, "font_color": "#FFFFFF", "bg_color": "#548235",
-        "border": 1, "text_wrap": True, "align": "center",
-        "valign": "vcenter", "font_size": 9,
-    })
+    def _hdr(bg, fs=9):
+        return workbook.add_format({
+            "bold": True, "font_color": "#FFFFFF", "bg_color": bg,
+            "text_wrap": True, "align": "center", "valign": "vcenter",
+            "font_size": fs,
+            "bottom": 1, "bottom_color": bg,
+        })
 
-    # === FORMATOS DE ETIQUETA (columna 0) ===
-    fmt_admin_lbl = workbook.add_format({
-        "bold": True, "bg_color": "#D6DCE4", "border": 1,
-        "valign": "vcenter", "font_size": 10,
+    fmt_header = _hdr(_AO, 9)
+    fmt_header_lbl = workbook.add_format({
+        "bold": True, "font_color": "#FFFFFF", "bg_color": _AO,
+        "align": "left", "valign": "vcenter", "font_size": 10,
+        "bottom": 1, "bottom_color": _AO,
     })
-    fmt_cat_lbl = workbook.add_format({
-        "italic": True, "bg_color": "#F2F2F2", "border": 1,
-        "valign": "vcenter", "font_size": 9, "indent": 1,
-        "font_color": "#404040",
-    })
+    fmt_header_var = _hdr(_AM, 8)
+    fmt_header_ms = _hdr("#2D6A4F", 8)  # verde oscuro elegante
+
+    # === FORMATOS DE FILA ===
+    def _cell(bg, font_c=_GRIS_T, bold=False, fs=9, nf=num_fmt_data,
+              align="center", indent=0):
+        props = {
+            "num_format": nf, "align": align, "valign": "vcenter",
+            "font_size": fs, "bold": bold, "font_color": font_c,
+            "bg_color": bg,
+            "bottom": 1, "bottom_color": _BORDE,
+        }
+        if indent:
+            props["indent"] = indent
+        return workbook.add_format(props)
+
+    # --- Fila ADMIN (gris azulado suave) ---
+    fmt_admin_lbl = _cell(_BG_ADMIN, _AO, bold=True, fs=10, nf="@",
+                          align="left")
+    fmt_admin_num = _cell(_BG_ADMIN, _GRIS_T, bold=True, fs=9)
+
+    # --- Fila CATEGORÍA (sutil, indentada) ---
+    fmt_cat_lbl = _cell(_BG_CAT, _GRIS_S, fs=9, nf="@", align="left",
+                        indent=2)
+    fmt_cat_num = _cell(_BG_CAT, _GRIS_S, fs=8)
+
+    # --- Fila TOTAL (azul oscuro sólido) ---
     fmt_total_lbl = workbook.add_format({
-        "bold": True, "bg_color": AZUL_FIDEVAL, "font_color": "#FFFFFF",
-        "border": 2, "valign": "vcenter", "font_size": 11,
-    })
-
-    # === FORMATOS DE DATOS (columnas de fecha) ===
-    fmt_admin_num = workbook.add_format({
-        "num_format": num_fmt_data, "border": 1, "align": "center",
-        "valign": "vcenter", "font_size": 9,
-    })
-    fmt_cat_num = workbook.add_format({
-        "num_format": num_fmt_data, "border": 1, "align": "center",
-        "valign": "vcenter", "font_size": 8, "bg_color": "#FAFAFA",
-        "font_color": "#505050",
+        "bold": True, "bg_color": _AO, "font_color": "#FFFFFF",
+        "valign": "vcenter", "font_size": 10, "align": "left",
+        "top": 2, "top_color": _AO, "bottom": 2, "bottom_color": _AO,
     })
     fmt_total_num = workbook.add_format({
-        "num_format": num_fmt_data, "border": 2, "align": "center",
-        "valign": "vcenter", "font_size": 10, "bold": True,
-        "bg_color": AZUL_MEDIO, "font_color": "#FFFFFF",
+        "num_format": num_fmt_data, "align": "center", "valign": "vcenter",
+        "font_size": 10, "bold": True,
+        "bg_color": _AO, "font_color": "#FFFFFF",
+        "top": 2, "top_color": _AO, "bottom": 2, "bottom_color": _AO,
     })
 
-    # === FORMATOS DE VARIACION (flechas ▲/▼) ===
+    # === FORMATOS DE VARIACIÓN (flechas ▲/▼) ===
     def _make_var_fmt(bg, font_c, bold=False, pct=False):
         if pct:
             nf = '"▲ "0.00%;"▼ "0.00%;"— "0.00%'
@@ -682,40 +716,59 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
                 f'"— "{num_fmt_data}'
             )
         return workbook.add_format({
-            "num_format": nf, "border": 1, "align": "center",
-            "valign": "vcenter", "font_size": 8, "bold": bold,
+            "num_format": nf, "align": "center", "valign": "vcenter",
+            "font_size": 8, "bold": bold,
             "bg_color": bg, "font_color": font_c,
+            "bottom": 1, "bottom_color": _BORDE,
         })
 
-    fmt_var_pos = _make_var_fmt("#E2EFDA", "#375623")
-    fmt_var_neg = _make_var_fmt("#FCE4EC", "#C62828")
-    fmt_var_neu = _make_var_fmt("#F5F5F5", "#9E9E9E")
-    fmt_var_pos_b = _make_var_fmt("#C6E0B4", "#375623", bold=True)
-    fmt_var_neg_b = _make_var_fmt("#F8BBD0", "#C62828", bold=True)
-    fmt_var_neu_b = _make_var_fmt("#EEEEEE", "#757575", bold=True)
-    fmt_var_pos_p = _make_var_fmt("#E2EFDA", "#375623", pct=True)
-    fmt_var_neg_p = _make_var_fmt("#FCE4EC", "#C62828", pct=True)
-    fmt_var_neu_p = _make_var_fmt("#F5F5F5", "#9E9E9E", pct=True)
-    fmt_var_pos_pb = _make_var_fmt("#C6E0B4", "#375623", bold=True, pct=True)
-    fmt_var_neg_pb = _make_var_fmt("#F8BBD0", "#C62828", bold=True, pct=True)
-    fmt_var_neu_pb = _make_var_fmt("#EEEEEE", "#757575", bold=True, pct=True)
+    fmt_var_pos = _make_var_fmt(_VERDE_BG, _VERDE)
+    fmt_var_neg = _make_var_fmt(_ROJO_BG, _ROJO)
+    fmt_var_neu = _make_var_fmt(_BG1, "#9E9E9E")
+    fmt_var_pos_b = _make_var_fmt(_VERDE_BG, _VERDE, bold=True)
+    fmt_var_neg_b = _make_var_fmt(_ROJO_BG, _ROJO, bold=True)
+    fmt_var_neu_b = _make_var_fmt(_BG_ADMIN, "#667085", bold=True)
+    fmt_var_pos_p = _make_var_fmt(_VERDE_BG, _VERDE, pct=True)
+    fmt_var_neg_p = _make_var_fmt(_ROJO_BG, _ROJO, pct=True)
+    fmt_var_neu_p = _make_var_fmt(_BG1, "#9E9E9E", pct=True)
+    fmt_var_pos_pb = _make_var_fmt(_VERDE_BG, _VERDE, bold=True, pct=True)
+    fmt_var_neg_pb = _make_var_fmt(_ROJO_BG, _ROJO, bold=True, pct=True)
+    fmt_var_neu_pb = _make_var_fmt(_BG_ADMIN, "#667085", bold=True, pct=True)
+
+    # Total row variation formats
+    fmt_var_total = workbook.add_format({
+        "num_format": f'"▲ "{num_fmt_data};"▼ "{num_fmt_data};"— "{num_fmt_data}',
+        "align": "center", "valign": "vcenter",
+        "font_size": 10, "bold": True,
+        "bg_color": _AO, "font_color": "#FFFFFF",
+        "top": 2, "top_color": _AO, "bottom": 2, "bottom_color": _AO,
+    })
+    fmt_var_total_p = workbook.add_format({
+        "num_format": '"▲ "0.00%;"▼ "0.00%;"— "0.00%',
+        "align": "center", "valign": "vcenter",
+        "font_size": 10, "bold": True,
+        "bg_color": _AO, "font_color": "#FFFFFF",
+        "top": 2, "top_color": _AO, "bottom": 2, "bottom_color": _AO,
+    })
+
+    # Categoría variation formats (subtle)
+    fmt_var_cat_pos = _make_var_fmt(_BG_CAT, "#52B788")
+    fmt_var_cat_neg = _make_var_fmt(_BG_CAT, "#E76F51")
+    fmt_var_cat_neu = _make_var_fmt(_BG_CAT, "#9E9E9E")
+    fmt_var_cat_pos_p = _make_var_fmt(_BG_CAT, "#52B788", pct=True)
+    fmt_var_cat_neg_p = _make_var_fmt(_BG_CAT, "#E76F51", pct=True)
+    fmt_var_cat_neu_p = _make_var_fmt(_BG_CAT, "#9E9E9E", pct=True)
 
     # === FORMATOS MARKET SHARE ===
-    fmt_ms = workbook.add_format({
-        "num_format": "0.00%", "border": 1, "align": "center",
-        "valign": "vcenter", "font_size": 9, "bg_color": "#E2EFDA",
-        "font_color": "#375623",
-    })
+    fmt_ms = _cell(_VERDE_MS, "#2D6A4F", fs=9, nf="0.00%")
     fmt_ms_bold = workbook.add_format({
-        "num_format": "0.00%", "border": 2, "align": "center",
-        "valign": "vcenter", "font_size": 10, "bold": True,
-        "bg_color": "#A9D18E", "font_color": AZUL_FIDEVAL,
+        "num_format": "0.00%", "align": "center", "valign": "vcenter",
+        "font_size": 10, "bold": True,
+        "bg_color": _AO, "font_color": "#FFFFFF",
+        "top": 2, "top_color": _AO, "bottom": 2, "bottom_color": _AO,
     })
-    fmt_ms_cat = workbook.add_format({
-        "num_format": "0.00%", "border": 1, "align": "center",
-        "valign": "vcenter", "font_size": 8, "italic": True,
-        "bg_color": "#F0F7ED", "font_color": "#548235",
-    })
+    fmt_ms_cat = _cell(_BG_CAT, "#52B788", fs=8, nf="0.00%")
+    fmt_ms_admin = _cell(_BG_ADMIN, "#2D6A4F", bold=True, fs=9, nf="0.00%")
 
     # === HELPERS ===
     def _get_label_fmt(tipo):
@@ -734,34 +787,47 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
         else:
             return fmt_admin_num
 
-    def _is_bold_row(tipo):
-        return tipo == "total"
-
-    def _write_var_cell(row_xl, col_xl, val, bold, is_pct):
-        """Escribir celda de variación con formato verde/rojo."""
-        if pd.isna(val):
-            ws.write(row_xl, col_xl, "",
-                     fmt_var_neu_b if bold else fmt_var_neu)
+    def _write_var_cell(row_xl, col_xl, val, tipo, is_pct):
+        """Escribir celda de variación con formato por tipo de fila."""
+        if tipo == "total":
+            f = fmt_var_total_p if is_pct else fmt_var_total
+            if pd.isna(val):
+                ws.write(row_xl, col_xl, "", f)
+            else:
+                ws.write_number(row_xl, col_xl, val, f)
             return
-        if is_pct:
-            if val > 0:
-                f = fmt_var_pos_pb if bold else fmt_var_pos_p
-            elif val < 0:
-                f = fmt_var_neg_pb if bold else fmt_var_neg_p
+        if tipo == "categoria":
+            if pd.isna(val):
+                f = fmt_var_cat_neu_p if is_pct else fmt_var_cat_neu
+            elif is_pct:
+                f = fmt_var_cat_pos_p if val > 0 else (
+                    fmt_var_cat_neg_p if val < 0 else fmt_var_cat_neu_p
+                )
             else:
-                f = fmt_var_neu_pb if bold else fmt_var_neu_p
-        else:
-            if val > 0:
-                f = fmt_var_pos_b if bold else fmt_var_pos
-            elif val < 0:
-                f = fmt_var_neg_b if bold else fmt_var_neg
-            else:
+                f = fmt_var_cat_pos if val > 0 else (
+                    fmt_var_cat_neg if val < 0 else fmt_var_cat_neu
+                )
+        else:  # admin
+            bold = False
+            if pd.isna(val):
                 f = fmt_var_neu_b if bold else fmt_var_neu
-        ws.write_number(row_xl, col_xl, val, f)
+            elif is_pct:
+                f = fmt_var_pos_pb if val > 0 else (
+                    fmt_var_neg_pb if val < 0 else fmt_var_neu_pb
+                )
+            else:
+                f = fmt_var_pos_b if val > 0 else (
+                    fmt_var_neg_b if val < 0 else fmt_var_neu_b
+                )
+
+        if pd.isna(val):
+            ws.write(row_xl, col_xl, "", f)
+        else:
+            ws.write_number(row_xl, col_xl, val, f)
 
     # === ESCRIBIR ENCABEZADOS ===
     hdr_row = header_offset
-    ws.write(hdr_row, 0, "Administradora", fmt_header)
+    ws.write(hdr_row, 0, "Administradora", fmt_header_lbl)
 
     for j in range(n_fechas):
         col_val = df_final.columns[j]
@@ -774,14 +840,22 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
     for k, hdr in enumerate(extra_headers):
         col_xl = n_fechas + k + 1
         is_ms = (k == len(extra_headers) - 1)
-        ws.write(hdr_row, col_xl, hdr, fmt_header_ms if is_ms else fmt_header_var)
+        ws.write(hdr_row, col_xl, hdr,
+                 fmt_header_ms if is_ms else fmt_header_var)
 
     # === ESCRIBIR DATOS ===
     for i in range(n_filas):
         nombre = str(df_final.index[i])
         tipo = row_types[i] if i < len(row_types) else "admin"
-        bold = _is_bold_row(tipo)
         row_xl = i + 1 + header_offset
+
+        # Altura de fila
+        if tipo == "admin":
+            ws.set_row(row_xl, 22)
+        elif tipo == "total":
+            ws.set_row(row_xl, 24)
+        else:
+            ws.set_row(row_xl, 17)
 
         ws.write(row_xl, 0, nombre, _get_label_fmt(tipo))
 
@@ -801,10 +875,12 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
 
             if is_last:
                 # Columna MS%
-                if tipo == "categoria":
-                    mf = fmt_ms_cat
-                elif tipo == "total":
+                if tipo == "total":
                     mf = fmt_ms_bold
+                elif tipo == "categoria":
+                    mf = fmt_ms_cat
+                elif tipo == "admin":
+                    mf = fmt_ms_admin
                 else:
                     mf = fmt_ms
                 if pd.isna(val):
@@ -814,19 +890,40 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
             else:
                 # Columna de variación
                 is_pct = (k % 2 == 1)
-                _write_var_cell(row_xl, col_xl, val, bold, is_pct)
+                _write_var_cell(row_xl, col_xl, val, tipo, is_pct)
 
-    # === ANCHOS Y PANELES ===
-    ws.set_column(0, 0, 50)
-    ws.set_column(1, n_fechas, 14)
+    # === OUTLINE / AGRUPACIÓN de sub-filas ===
+    # Agrupar filas de categoría bajo su admin para colapsar/expandir
+    ws.outline_settings(True, False, False, False)  # symbols below=F
+    for i in range(n_filas):
+        if row_types[i] == "categoria":
+            row_xl = i + 1 + header_offset
+            ws.set_row(row_xl, 17, None, {"level": 1, "hidden": False})
+
+    # === ANCHOS DE COLUMNA ===
+    ws.set_column(0, 0, 36)              # Administradora — más compacto
+    ws.set_column(1, n_fechas, 12)        # Fechas — más compactas
     for k in range(len(extra_headers)):
         is_last = (k == len(extra_headers) - 1)
         ws.set_column(
             n_fechas + k + 1, n_fechas + k + 1,
-            12 if is_last else 15,
+            10 if is_last else 14,
         )
+
+    # === FREEZE PANES ===
+    # Congelar: fila del header + columna de administradora
     ws.freeze_panes(header_offset + 1, 1)
-    ws.set_row(header_offset, 42)
+
+    # === HEADER HEIGHT ===
+    ws.set_row(header_offset, 38)
+
+    # === OCULTAR GRIDLINES ===
+    ws.hide_gridlines(2)
+
+    # === CONFIGURAR IMPRESIÓN ===
+    ws.set_landscape()
+    ws.set_paper(9)  # A4
+    ws.fit_to_pages(1, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -838,12 +935,13 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
                          fecha_ref, fecha_prev,
                          todas_fechas: list,
                          logo_path: Path | None = None) -> None:
-    """Crear hoja Resumen Ejecutivo con gráficos de barras horizontales.
+    """Crear hoja Resumen Ejecutivo con diseño profesional.
 
-    Gráficos:
-      1. Market Share por administradora (patrimonio total)
-      2. Patrimonio por categoría de plazo — comparación competitiva
-      3. Variación diaria por administradora
+    Secciones:
+      1. KPI Cards — Total Mercado, # Admins, # Fondos, Variación Día
+      2. Market Share — tabla ranking + gráfico doughnut
+      3. Composición por Categoría — tabla pivote + gráfico barras apiladas
+      4. Variación Diaria — tabla con colores condicionales
     """
     if "PATRIMONIO" not in df_all.columns or fecha_ref is None:
         log.warning("  Sin datos suficientes para Resumen Ejecutivo")
@@ -854,7 +952,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     ws = workbook.add_worksheet(ws_name)
     writer.sheets[ws_name] = ws
 
-    # --- Encabezado institucional ---
     fecha_ref_str = fecha_ref.strftime("%d/%m/%Y") if fecha_ref else "N/D"
 
     # --- Preparar datos ---
@@ -863,7 +960,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
         log.warning("  Sin datos en fecha_ref para Resumen Ejecutivo")
         return
 
-    # Patrimonio total por admin
     pat_admin = (
         df_ref.dropna(subset=["PATRIMONIO"])
         .groupby("GRUPO_ADMIN")["PATRIMONIO"].sum()
@@ -872,15 +968,18 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     if pat_admin.empty:
         return
 
-    # Patrimonio por admin + categoría
     pat_admin_cat = (
         df_ref.dropna(subset=["PATRIMONIO"])
         .groupby(["GRUPO_ADMIN", "CATEGORIA"])["PATRIMONIO"].sum()
         .reset_index()
     )
 
-    # Variación diaria por admin
+    n_fondos = df_ref["RUC"].nunique() if "RUC" in df_ref.columns else len(df_ref)
+    n_admins = len(pat_admin)
+    total_mercado = pat_admin.sum()
+
     var_diaria = None
+    var_total_dia = 0.0
     if fecha_prev is not None:
         df_prev = df_all[df_all["FECHA"] == fecha_prev].copy()
         if not df_prev.empty:
@@ -889,34 +988,219 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
                 .groupby("GRUPO_ADMIN")["PATRIMONIO"].sum()
             )
             var_diaria = pat_admin.subtract(pat_prev, fill_value=0)
+            var_total_dia = var_diaria.sum()
 
-    # --- Formatos ---
-    fmt_titulo_sec = workbook.add_format({
-        "bold": True, "font_size": 14, "font_color": AZUL_FIDEVAL,
-        "bottom": 2, "bottom_color": AZUL_FIDEVAL,
+    admins_orden = pat_admin.index.tolist()
+
+    # === PALETA DE COLORES ===
+    AZUL_OSCURO   = "#1F3864"
+    AZUL_CORP     = "#2E75B6"
+    AZUL_CLARO    = "#D6E4F0"
+    AZUL_SUAVE    = "#E8F0F8"
+    GRIS_FONDO    = "#F5F7FA"
+    GRIS_BORDE    = "#D0D5DD"
+    GRIS_TEXTO    = "#344054"
+    VERDE_KPI     = "#12B76A"
+    ROJO_KPI      = "#F04438"
+    BLANCO        = "#FFFFFF"
+
+    # Colores para categorías (orden fijo)
+    COLORES_CAT = [
+        "#2E75B6",  # Menos de 30 días — azul
+        "#4CAF50",  # 30 a 90 días — verde
+        "#FF9800",  # 90 a 180 días — naranja
+        "#9C27B0",  # 180 a 361 días — púrpura
+        "#E91E63",  # Más de 361 días — rosa
+        "#00BCD4",  # Fondo Cotizado — cian
+        "#795548",  # Fondo Colectivo — marrón
+        "#9E9E9E",  # Sin Clasificar — gris
+    ]
+
+    # Colores para doughnut chart (top admins)
+    COLORES_DOUGHNUT = [
+        "#1F3864", "#2E75B6", "#4CAF50", "#FF9800", "#E91E63",
+        "#00BCD4", "#9C27B0", "#795548", "#607D8B", "#F44336",
+        "#3F51B5", "#009688", "#CDDC39", "#FF5722", "#8BC34A",
+        "#03A9F4", "#FFC107",
+    ]
+
+    # === FORMATOS ===
+    # KPI
+    fmt_kpi_titulo = workbook.add_format({
+        "font_size": 9, "font_color": "#667085",
+        "align": "center", "valign": "vcenter",
     })
-    fmt_header_tbl = workbook.add_format({
-        "bold": True, "font_color": "#FFFFFF", "bg_color": AZUL_FIDEVAL,
-        "border": 1, "align": "center", "font_size": 10,
+    fmt_kpi_valor = workbook.add_format({
+        "font_size": 20, "bold": True, "font_color": AZUL_OSCURO,
+        "align": "center", "valign": "vcenter", "num_format": "#,##0",
     })
-    fmt_data = workbook.add_format({
-        "num_format": "#,##0.00", "border": 1, "align": "center",
-        "font_size": 9,
+    fmt_kpi_valor_usd = workbook.add_format({
+        "font_size": 18, "bold": True, "font_color": AZUL_OSCURO,
+        "align": "center", "valign": "vcenter",
+        "num_format": '$#,##0,, "MM"',
     })
-    fmt_pct = workbook.add_format({
-        "num_format": "0.00%", "border": 1, "align": "center",
-        "font_size": 9,
-    })
-    fmt_lbl = workbook.add_format({
-        "border": 1, "font_size": 9, "bold": True,
-    })
-    fmt_lbl_fideval = workbook.add_format({
-        "border": 1, "font_size": 9, "bold": True,
-        "bg_color": "#D6E4F0", "font_color": AZUL_FIDEVAL,
+    fmt_kpi_borde = workbook.add_format({
+        "bottom": 2, "bottom_color": AZUL_CORP,
     })
 
-    # Encabezado institucional
-    total_cols_resumen = 10
+    # Secciones
+    fmt_sec_titulo = workbook.add_format({
+        "bold": True, "font_size": 13, "font_color": AZUL_OSCURO,
+        "valign": "vcenter",
+    })
+    fmt_sec_linea = workbook.add_format({
+        "bottom": 3, "bottom_color": AZUL_CORP,
+    })
+
+    # Tabla headers
+    fmt_th = workbook.add_format({
+        "bold": True, "font_size": 9, "font_color": BLANCO,
+        "bg_color": AZUL_OSCURO, "align": "center", "valign": "vcenter",
+        "top": 1, "bottom": 1, "top_color": AZUL_OSCURO,
+        "bottom_color": AZUL_OSCURO,
+    })
+    fmt_th_left = workbook.add_format({
+        "bold": True, "font_size": 9, "font_color": BLANCO,
+        "bg_color": AZUL_OSCURO, "align": "left", "valign": "vcenter",
+        "top": 1, "bottom": 1, "top_color": AZUL_OSCURO,
+        "bottom_color": AZUL_OSCURO,
+    })
+
+    # Formato monetario en millones (MM)
+    NUM_MM = '#,##0,, "MM"'
+    NUM_MM_VAR = '+#,##0,, "MM";-#,##0,, "MM";0 "MM"'
+
+    # Tabla datos — filas alternas
+    def _fmt_row(bg: str, bold: bool = False, num: str = NUM_MM,
+                 color: str = GRIS_TEXTO, align: str = "center"):
+        return workbook.add_format({
+            "font_size": 9, "font_color": color, "bg_color": bg,
+            "align": align, "valign": "vcenter", "bold": bold,
+            "num_format": num,
+            "bottom": 1, "bottom_color": "#E4E7EC",
+        })
+
+    # Fila par/impar
+    fmt_d1_lbl = _fmt_row(BLANCO, bold=True, align="left")
+    fmt_d1_num = _fmt_row(BLANCO, num=NUM_MM)
+    fmt_d1_pct = _fmt_row(BLANCO, num="0.0%")
+    fmt_d2_lbl = _fmt_row(GRIS_FONDO, bold=True, align="left")
+    fmt_d2_num = _fmt_row(GRIS_FONDO, num=NUM_MM)
+    fmt_d2_pct = _fmt_row(GRIS_FONDO, num="0.0%")
+
+    # Fila FIDEVAL (destacada)
+    fmt_fv_lbl = _fmt_row(AZUL_CLARO, bold=True, color=AZUL_OSCURO,
+                          align="left")
+    fmt_fv_num = _fmt_row(AZUL_CLARO, bold=True, color=AZUL_OSCURO,
+                          num=NUM_MM)
+    fmt_fv_pct = _fmt_row(AZUL_CLARO, bold=True, color=AZUL_OSCURO,
+                          num="0.0%")
+
+    # Ranking badge
+    fmt_rank = _fmt_row(BLANCO, bold=True, color="#667085", align="center")
+    fmt_rank_alt = _fmt_row(GRIS_FONDO, bold=True, color="#667085",
+                            align="center")
+    fmt_rank_fv = _fmt_row(AZUL_CLARO, bold=True, color=AZUL_OSCURO,
+                           align="center")
+
+    # Variación positiva / negativa (en MM)
+    fmt_var_pos = workbook.add_format({
+        "font_size": 9, "font_color": VERDE_KPI, "bg_color": BLANCO,
+        "align": "center", "valign": "vcenter", "bold": True,
+        "num_format": NUM_MM_VAR,
+        "bottom": 1, "bottom_color": "#E4E7EC",
+    })
+    fmt_var_neg = workbook.add_format({
+        "font_size": 9, "font_color": ROJO_KPI, "bg_color": BLANCO,
+        "align": "center", "valign": "vcenter", "bold": True,
+        "num_format": NUM_MM_VAR,
+        "bottom": 1, "bottom_color": "#E4E7EC",
+    })
+    fmt_var_pos_alt = workbook.add_format({
+        "font_size": 9, "font_color": VERDE_KPI, "bg_color": GRIS_FONDO,
+        "align": "center", "valign": "vcenter", "bold": True,
+        "num_format": NUM_MM_VAR,
+        "bottom": 1, "bottom_color": "#E4E7EC",
+    })
+    fmt_var_neg_alt = workbook.add_format({
+        "font_size": 9, "font_color": ROJO_KPI, "bg_color": GRIS_FONDO,
+        "align": "center", "valign": "vcenter", "bold": True,
+        "num_format": NUM_MM_VAR,
+        "bottom": 1, "bottom_color": "#E4E7EC",
+    })
+    fmt_pct_pos = workbook.add_format({
+        "font_size": 9, "font_color": VERDE_KPI, "bg_color": BLANCO,
+        "align": "center", "valign": "vcenter", "bold": True,
+        "num_format": "+0.00%;-0.00%",
+        "bottom": 1, "bottom_color": "#E4E7EC",
+    })
+    fmt_pct_neg = workbook.add_format({
+        "font_size": 9, "font_color": ROJO_KPI, "bg_color": BLANCO,
+        "align": "center", "valign": "vcenter", "bold": True,
+        "num_format": "+0.00%;-0.00%",
+        "bottom": 1, "bottom_color": "#E4E7EC",
+    })
+    fmt_pct_pos_alt = workbook.add_format({
+        "font_size": 9, "font_color": VERDE_KPI, "bg_color": GRIS_FONDO,
+        "align": "center", "valign": "vcenter", "bold": True,
+        "num_format": "+0.00%;-0.00%",
+        "bottom": 1, "bottom_color": "#E4E7EC",
+    })
+    fmt_pct_neg_alt = workbook.add_format({
+        "font_size": 9, "font_color": ROJO_KPI, "bg_color": GRIS_FONDO,
+        "align": "center", "valign": "vcenter", "bold": True,
+        "num_format": "+0.00%;-0.00%",
+        "bottom": 1, "bottom_color": "#E4E7EC",
+    })
+    fmt_var_fv = workbook.add_format({
+        "font_size": 9, "font_color": AZUL_OSCURO, "bg_color": AZUL_CLARO,
+        "align": "center", "valign": "vcenter", "bold": True,
+        "num_format": NUM_MM_VAR,
+        "bottom": 1, "bottom_color": "#E4E7EC",
+    })
+    fmt_pct_fv = workbook.add_format({
+        "font_size": 9, "font_color": AZUL_OSCURO, "bg_color": AZUL_CLARO,
+        "align": "center", "valign": "vcenter", "bold": True,
+        "num_format": "+0.00%;-0.00%",
+        "bottom": 1, "bottom_color": "#E4E7EC",
+    })
+
+    # Fila total
+    fmt_total_lbl = workbook.add_format({
+        "font_size": 10, "bold": True, "font_color": BLANCO,
+        "bg_color": AZUL_OSCURO, "align": "left", "valign": "vcenter",
+        "top": 2, "top_color": AZUL_OSCURO,
+        "bottom": 2, "bottom_color": AZUL_OSCURO,
+    })
+    fmt_total_num = workbook.add_format({
+        "font_size": 10, "bold": True, "font_color": BLANCO,
+        "bg_color": AZUL_OSCURO, "align": "center", "valign": "vcenter",
+        "num_format": NUM_MM,
+        "top": 2, "top_color": AZUL_OSCURO,
+        "bottom": 2, "bottom_color": AZUL_OSCURO,
+    })
+    fmt_total_pct = workbook.add_format({
+        "font_size": 10, "bold": True, "font_color": BLANCO,
+        "bg_color": AZUL_OSCURO, "align": "center", "valign": "vcenter",
+        "num_format": "0.0%",
+        "top": 2, "top_color": AZUL_OSCURO,
+        "bottom": 2, "bottom_color": AZUL_OSCURO,
+    })
+
+    # Header categorías con color propio
+    def _fmt_cat_header(color_bg: str):
+        return workbook.add_format({
+            "bold": True, "font_size": 8, "font_color": BLANCO,
+            "bg_color": color_bg, "align": "center", "valign": "vcenter",
+            "text_wrap": True,
+            "top": 1, "bottom": 1,
+            "top_color": color_bg, "bottom_color": color_bg,
+        })
+
+    # ================================================================
+    # ENCABEZADO INSTITUCIONAL
+    # ================================================================
+    total_cols_resumen = 12
     escribir_encabezado(
         workbook, ws, total_cols_resumen,
         fecha_ref_str, "Resumen Ejecutivo",
@@ -924,191 +1208,549 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     )
 
     # ================================================================
-    # TABLA 1: Market Share (patrimonio total por admin)
+    # SECCION 1: KPI CARDS
     # ================================================================
     row = ENCABEZADO_FILAS + 1
-    ws.write(row, 0, "MARKET SHARE — Patrimonio Total", fmt_titulo_sec)
-    ws.merge_range(row, 0, row, 3, "MARKET SHARE — Patrimonio Total",
-                   fmt_titulo_sec)
+
+    # Títulos de KPI
+    kpi_cols = [0, 3, 6, 9]
+    kpi_titulos = ["TOTAL MERCADO", "ADMINISTRADORAS", "FONDOS ACTIVOS",
+                   "VARIACIÓN DÍA"]
+    kpi_valores = [total_mercado, n_admins, n_fondos, var_total_dia]
+
+    ws.set_row(row, 14)
+    for i, (col, titulo) in enumerate(zip(kpi_cols, kpi_titulos)):
+        ws.merge_range(row, col, row, col + 2, titulo, fmt_kpi_titulo)
+
+    row += 1
+    ws.set_row(row, 36)
+    # Total Mercado (USD millones)
+    ws.merge_range(row, 0, row, 2, total_mercado, fmt_kpi_valor_usd)
+    # Num admins
+    ws.merge_range(row, 3, row, 5, n_admins, fmt_kpi_valor)
+    # Num fondos
+    ws.merge_range(row, 6, row, 8, n_fondos, fmt_kpi_valor)
+    # Variación día
+    fmt_kpi_var = workbook.add_format({
+        "font_size": 18, "bold": True,
+        "font_color": VERDE_KPI if var_total_dia >= 0 else ROJO_KPI,
+        "align": "center", "valign": "vcenter",
+        "num_format": '+$#,##0,, "MM";-$#,##0,, "MM"',
+    })
+    ws.merge_range(row, 9, row, 11, var_total_dia, fmt_kpi_var)
+
+    row += 1
+    # Línea separadora debajo de KPIs
+    for c in range(total_cols_resumen + 1):
+        ws.write(row, c, "", fmt_kpi_borde)
+    row += 2
+
+    # ================================================================
+    # SECCION 2: MARKET SHARE — ranking + gráfico doughnut
+    # ================================================================
+    sec2_row = row
+    ws.merge_range(row, 0, row, 5, "PARTICIPACIÓN DE MERCADO", fmt_sec_titulo)
+    for c in range(6):
+        ws.write(row + 1, c, "", fmt_sec_linea)
+    row += 2
+
+    # Headers tabla
+    ws.write(row, 0, "#", fmt_th)
+    ws.write(row, 1, "Administradora", fmt_th_left)
+    ws.merge_range(row, 1, row, 2, "Administradora", fmt_th_left)
+    ws.write(row, 3, "Patrimonio (MM)", fmt_th)
+    ws.write(row, 4, "% Part.", fmt_th)
+    ws.write(row, 5, "% Acum.", fmt_th)
     row += 1
 
-    ws.write(row, 0, "Administradora", fmt_header_tbl)
-    ws.write(row, 1, "Patrimonio", fmt_header_tbl)
-    ws.write(row, 2, "% Participación", fmt_header_tbl)
-    row += 1
-
-    total_mercado = pat_admin.sum()
     tbl1_start = row
-    admins_orden = pat_admin.index.tolist()
+    pct_acum = 0.0
+    ws.set_row(row - 1, 22)  # header height
 
-    for admin in admins_orden:
+    for i, admin in enumerate(admins_orden):
         val = pat_admin[admin]
         pct = val / total_mercado if total_mercado != 0 else 0
-        lbl_fmt = fmt_lbl_fideval if admin == ADMIN_PRINCIPAL else fmt_lbl
-        ws.write(row, 0, admin, lbl_fmt)
-        ws.write_number(row, 1, val, fmt_data)
-        ws.write_number(row, 2, pct, fmt_pct)
+        pct_acum += pct
+        is_fv = admin == ADMIN_PRINCIPAL
+        is_alt = i % 2 == 1
+
+        ws.set_row(row, 20)
+
+        if is_fv:
+            ws.write_number(row, 0, i + 1, fmt_rank_fv)
+            ws.merge_range(row, 1, row, 2, admin, fmt_fv_lbl)
+            ws.write_number(row, 3, val, fmt_fv_num)
+            ws.write_number(row, 4, pct, fmt_fv_pct)
+            ws.write_number(row, 5, pct_acum, fmt_fv_pct)
+        else:
+            r_fmt = fmt_rank_alt if is_alt else fmt_rank
+            l_fmt = fmt_d2_lbl if is_alt else fmt_d1_lbl
+            n_fmt = fmt_d2_num if is_alt else fmt_d1_num
+            p_fmt = fmt_d2_pct if is_alt else fmt_d1_pct
+            ws.write_number(row, 0, i + 1, r_fmt)
+            ws.merge_range(row, 1, row, 2, admin, l_fmt)
+            ws.write_number(row, 3, val, n_fmt)
+            ws.write_number(row, 4, pct, p_fmt)
+            ws.write_number(row, 5, pct_acum, p_fmt)
         row += 1
+
+    # Fila TOTAL
+    ws.set_row(row, 22)
+    ws.write(row, 0, "", fmt_total_lbl)
+    ws.merge_range(row, 1, row, 2, "TOTAL MERCADO", fmt_total_lbl)
+    ws.write_number(row, 3, total_mercado, fmt_total_num)
+    ws.write_number(row, 4, 1.0, fmt_total_pct)
+    ws.write(row, 5, "", fmt_total_pct)
     tbl1_end = row - 1
+    row += 1
 
-    # --- Gráfico 1: Barras horizontales Market Share ---
-    chart1 = workbook.add_chart({"type": "bar"})
-    chart1.add_series({
-        "name":       "Patrimonio",
-        "categories": [ws_name, tbl1_start, 0, tbl1_end, 0],
-        "values":     [ws_name, tbl1_start, 1, tbl1_end, 1],
-        "fill":       {"color": AZUL_MEDIO},
-        "border":     {"color": AZUL_FIDEVAL},
+    # --- Gráfico Pie: Market Share ---
+    chart_pie = workbook.add_chart({"type": "pie"})
+    chart_pie.add_series({
+        "name":       "Market Share",
+        "categories": [ws_name, tbl1_start, 1, tbl1_end, 1],
+        "values":     [ws_name, tbl1_start, 3, tbl1_end, 3],
+        "points": [
+            {"fill": {"color": COLORES_DOUGHNUT[i % len(COLORES_DOUGHNUT)]}}
+            for i in range(len(admins_orden))
+        ],
+        "data_labels": {
+            "percentage": True, "category": False, "value": False,
+            "separator": "\n",
+            "font": {"size": 7, "color": "#FFFFFF", "bold": True},
+        },
     })
-    chart1.set_title({"name": f"Patrimonio por Administradora ({fecha_ref_str})"})
-    chart1.set_x_axis({"num_format": "#,##0", "name": "Patrimonio (USD)"})
-    chart1.set_y_axis({"reverse": True})
-    chart1.set_legend({"none": True})
-    chart1.set_size({"width": 700, "height": 400})
-    chart1.set_style(10)
+    chart_pie.set_title({"name": "Participación de Mercado",
+                          "name_font": {"size": 11, "bold": True,
+                                        "color": AZUL_OSCURO}})
+    chart_pie.set_legend({
+        "position": "right",
+        "font": {"size": 8, "color": GRIS_TEXTO},
+    })
+    chart_pie.set_size({"width": 460, "height": 360})
+    chart_pie.set_style(26)
+    chart_pie.set_chartarea({
+        "border": {"none": True},
+        "fill": {"none": True},
+    })
+    chart_pie.set_plotarea({
+        "border": {"none": True},
+        "fill": {"none": True},
+    })
+    # Colocar a la derecha de la tabla
+    ws.insert_chart(sec2_row + 2, 7, chart_pie, {"x_offset": 10})
 
-    # Insertar gráfico a la derecha de la tabla
-    ws.insert_chart(tbl1_start, 4, chart1)
-
-    # ================================================================
-    # TABLA 2: Patrimonio por categoría (competitivo)
-    # ================================================================
-    row = max(row, tbl1_start + 22) + 2
-    ws.write(row, 0, "DESGLOSE POR CATEGORÍA DE PLAZO", fmt_titulo_sec)
-    ws.merge_range(row, 0, row, 3 + len(CATEGORIAS_PLAZO),
-                   "DESGLOSE POR CATEGORÍA DE PLAZO", fmt_titulo_sec)
     row += 1
 
-    # Encabezados: Admin | Cat1 | Cat2 | ... | Cat7
-    ws.write(row, 0, "Administradora", fmt_header_tbl)
-    for ci, cat in enumerate(CATEGORIAS_PLAZO):
-        ws.write(row, ci + 1, cat, fmt_header_tbl)
-    row += 1
+    # ================================================================
+    # SECCION 3: COMPOSICIÓN POR CATEGORÍA DE PLAZO
+    # ================================================================
+    row = max(row, sec2_row + 24) + 1
+    sec3_row = row
+    ws.merge_range(row, 0, row, 5, "COMPOSICIÓN POR CATEGORÍA DE PLAZO",
+                   fmt_sec_titulo)
+    for c in range(total_cols_resumen + 1):
+        ws.write(row + 1, c, "", fmt_sec_linea)
+    row += 2
 
-    tbl2_start = row
-    # Tabla pivotada: admin × categoría
+    # Preparar pivot
     pivot_cat = pat_admin_cat.pivot_table(
         values="PATRIMONIO", index="GRUPO_ADMIN",
         columns="CATEGORIA", aggfunc="sum", fill_value=0,
     )
-    # Reindexar con orden de admins y categorías
-    for cat in CATEGORIAS_PLAZO:
+    all_cats = list(CATEGORIAS_PLAZO)
+    if CATEGORIA_SIN_CLASIFICAR in pat_admin_cat["CATEGORIA"].values:
+        all_cats.append(CATEGORIA_SIN_CLASIFICAR)
+
+    for cat in all_cats:
         if cat not in pivot_cat.columns:
             pivot_cat[cat] = 0.0
-    pivot_cat = pivot_cat.reindex(columns=CATEGORIAS_PLAZO, fill_value=0)
-    # Si hay "Sin Clasificar", agregar al final
-    if CATEGORIA_SIN_CLASIFICAR in pat_admin_cat["CATEGORIA"].values:
-        sc = pat_admin_cat[
-            pat_admin_cat["CATEGORIA"] == CATEGORIA_SIN_CLASIFICAR
-        ].groupby("GRUPO_ADMIN")["PATRIMONIO"].sum()
-        pivot_cat[CATEGORIA_SIN_CLASIFICAR] = sc.reindex(
-            pivot_cat.index, fill_value=0
-        )
-
+    pivot_cat = pivot_cat.reindex(columns=all_cats, fill_value=0)
     pivot_cat = pivot_cat.reindex(admins_orden, fill_value=0)
 
-    for admin in admins_orden:
-        lbl_fmt = fmt_lbl_fideval if admin == ADMIN_PRINCIPAL else fmt_lbl
-        ws.write(row, 0, admin, lbl_fmt)
-        for ci, cat in enumerate(CATEGORIAS_PLAZO):
-            val = pivot_cat.loc[admin, cat] if admin in pivot_cat.index else 0
-            ws.write_number(row, ci + 1, val, fmt_data)
+    # Headers: Admin | Cat1 | Cat2 | ... | Total
+    ws.write(row, 0, "Administradora", fmt_th_left)
+    for ci, cat in enumerate(all_cats):
+        col_i = ci + 1
+        color_i = COLORES_CAT[ci] if ci < len(COLORES_CAT) else "#9E9E9E"
+        ws.write(row, col_i, cat, _fmt_cat_header(color_i))
+    ws.write(row, len(all_cats) + 1, "Total", fmt_th)
+    ws.set_row(row, 30)
+    row += 1
+
+    tbl2_start = row
+    for i, admin in enumerate(admins_orden):
+        is_fv = admin == ADMIN_PRINCIPAL
+        is_alt = i % 2 == 1
+        ws.set_row(row, 18)
+
+        if is_fv:
+            ws.write(row, 0, admin, fmt_fv_lbl)
+            for ci, cat in enumerate(all_cats):
+                val = pivot_cat.loc[admin, cat] if admin in pivot_cat.index else 0
+                ws.write_number(row, ci + 1, val, fmt_fv_num)
+            ws.write_number(row, len(all_cats) + 1, pat_admin[admin], fmt_fv_num)
+        else:
+            l_fmt = fmt_d2_lbl if is_alt else fmt_d1_lbl
+            n_fmt = fmt_d2_num if is_alt else fmt_d1_num
+            ws.write(row, 0, admin, l_fmt)
+            for ci, cat in enumerate(all_cats):
+                val = pivot_cat.loc[admin, cat] if admin in pivot_cat.index else 0
+                ws.write_number(row, ci + 1, val, n_fmt)
+            ws.write_number(row, len(all_cats) + 1, pat_admin[admin], n_fmt)
         row += 1
     tbl2_end = row - 1
 
-    # --- Gráficos por categoría (barras horizontales) ---
-    # Uno por cada categoría con datos significativos
-    chart_col_start = len(CATEGORIAS_PLAZO) + 2
-    charts_created = 0
-    for ci, cat in enumerate(CATEGORIAS_PLAZO):
-        col_data = ci + 1
-        # Verificar que hay datos en esta categoría
-        tiene_datos = any(
-            pivot_cat.loc[a, cat] > 0 for a in admins_orden
-            if a in pivot_cat.index
-        )
-        if not tiene_datos:
-            continue
+    # Fila TOTAL categorías
+    ws.set_row(row, 22)
+    ws.write(row, 0, "TOTAL MERCADO", fmt_total_lbl)
+    for ci, cat in enumerate(all_cats):
+        total_cat = pivot_cat[cat].sum()
+        ws.write_number(row, ci + 1, total_cat, fmt_total_num)
+    ws.write_number(row, len(all_cats) + 1, total_mercado, fmt_total_num)
+    row += 1
 
-        chart_cat = workbook.add_chart({"type": "bar"})
-        chart_cat.add_series({
+    # --- Gráfico: Barras Apiladas por Categoría ---
+    # Solo las top 5 categorías con más patrimonio + el resto
+    chart_stack = workbook.add_chart({"type": "bar", "subtype": "stacked"})
+    for ci, cat in enumerate(all_cats):
+        col_data = ci + 1
+        color_i = COLORES_CAT[ci] if ci < len(COLORES_CAT) else "#9E9E9E"
+        # Solo agregar si la categoría tiene datos
+        total_cat = pivot_cat[cat].sum()
+        if total_cat <= 0:
+            continue
+        chart_stack.add_series({
             "name":       cat,
             "categories": [ws_name, tbl2_start, 0, tbl2_end, 0],
             "values":     [ws_name, tbl2_start, col_data, tbl2_end, col_data],
-            "fill":       {"color": AZUL_MEDIO},
-            "border":     {"color": AZUL_FIDEVAL},
+            "fill":       {"color": color_i},
+            "border":     {"color": color_i},
+            "gap":        80,
         })
-        chart_cat.set_title({"name": f"{cat} ({fecha_ref_str})"})
-        chart_cat.set_x_axis({"num_format": "#,##0"})
-        chart_cat.set_y_axis({"reverse": True})
-        chart_cat.set_legend({"none": True})
-        chart_cat.set_size({"width": 550, "height": 350})
-        chart_cat.set_style(10)
 
-        # Posicionar gráficos en dos columnas debajo de la tabla
-        chart_row = tbl2_end + 2 + (charts_created // 2) * 20
-        chart_col = chart_col_start if charts_created % 2 == 0 else (
-            chart_col_start + 8
-        )
-        ws.insert_chart(chart_row, chart_col - len(CATEGORIAS_PLAZO), chart_cat)
-        charts_created += 1
+    chart_stack.set_title({
+        "name": "Composición por Categoría de Plazo",
+        "name_font": {"size": 11, "bold": True, "color": AZUL_OSCURO},
+    })
+    chart_stack.set_x_axis({
+        "num_format": '#,##0,, "MM"',
+        "major_gridlines": {"visible": True, "line": {"color": "#E4E7EC"}},
+        "line": {"color": "#E4E7EC"},
+        "label_font": {"size": 8, "color": GRIS_TEXTO},
+    })
+    chart_stack.set_y_axis({
+        "reverse": True,
+        "line": {"none": True},
+        "label_font": {"size": 8, "color": GRIS_TEXTO},
+    })
+    chart_stack.set_legend({
+        "position": "bottom",
+        "font": {"size": 7, "color": GRIS_TEXTO},
+    })
+    chart_stack.set_size({"width": 780, "height": 420})
+    chart_stack.set_chartarea({
+        "border": {"none": True},
+        "fill": {"none": True},
+    })
+    chart_stack.set_plotarea({
+        "border": {"none": True},
+        "fill": {"none": True},
+    })
+
+    ws.insert_chart(row + 1, 0, chart_stack, {"x_offset": 15})
+    row += 25
 
     # ================================================================
-    # TABLA 3: Variación diaria (competitivo)
+    # SECCION 4: VARIACIÓN DIARIA POR PLAZO Y ADMINISTRADORA
     # ================================================================
     if var_diaria is not None and not var_diaria.empty:
-        row = tbl2_end + 2 + ((charts_created + 1) // 2) * 20 + 2
-        ws.write(row, 0, "VARIACIÓN DIARIA — Competitiva", fmt_titulo_sec)
-        ws.merge_range(row, 0, row, 3,
-                       "VARIACIÓN DIARIA — Competitiva", fmt_titulo_sec)
-        row += 1
+        row += 2
+        ws.merge_range(
+            row, 0, row, 5,
+            "VARIACIÓN DIARIA POR PLAZO Y ADMINISTRADORA",
+            fmt_sec_titulo,
+        )
+        for c in range(6):
+            ws.write(row + 1, c, "", fmt_sec_linea)
+        row += 2
 
-        ws.write(row, 0, "Administradora", fmt_header_tbl)
-        ws.write(row, 1, "Var Abs", fmt_header_tbl)
-        ws.write(row, 2, "Var %", fmt_header_tbl)
+        # --- Preparar datos de variación por admin + categoría ---
+        df_prev = df_all[df_all["FECHA"] == fecha_prev].copy()
+        pat_prev_cat = None
+        if not df_prev.empty:
+            pat_prev_cat = (
+                df_prev.dropna(subset=["PATRIMONIO"])
+                .groupby(["GRUPO_ADMIN", "CATEGORIA"])["PATRIMONIO"].sum()
+            )
+
+        # Formato sub-fila categoría (indentada, sutil)
+        fmt_cat_lbl_res = workbook.add_format({
+            "font_size": 8, "font_color": "#667085", "bg_color": BLANCO,
+            "align": "left", "valign": "vcenter", "italic": True,
+            "indent": 2,
+            "bottom": 1, "bottom_color": "#E4E7EC",
+        })
+        fmt_cat_lbl_alt = workbook.add_format({
+            "font_size": 8, "font_color": "#667085", "bg_color": GRIS_FONDO,
+            "align": "left", "valign": "vcenter", "italic": True,
+            "indent": 2,
+            "bottom": 1, "bottom_color": "#E4E7EC",
+        })
+        fmt_cat_num_res = workbook.add_format({
+            "font_size": 8, "font_color": "#667085", "bg_color": BLANCO,
+            "align": "center", "valign": "vcenter",
+            "num_format": NUM_MM,
+            "bottom": 1, "bottom_color": "#E4E7EC",
+        })
+        fmt_cat_num_alt = workbook.add_format({
+            "font_size": 8, "font_color": "#667085", "bg_color": GRIS_FONDO,
+            "align": "center", "valign": "vcenter",
+            "num_format": NUM_MM,
+            "bottom": 1, "bottom_color": "#E4E7EC",
+        })
+        fmt_cat_var_pos_r = workbook.add_format({
+            "font_size": 8, "font_color": VERDE_KPI, "bg_color": BLANCO,
+            "align": "center", "valign": "vcenter",
+            "num_format": NUM_MM_VAR,
+            "bottom": 1, "bottom_color": "#E4E7EC",
+        })
+        fmt_cat_var_neg_r = workbook.add_format({
+            "font_size": 8, "font_color": ROJO_KPI, "bg_color": BLANCO,
+            "align": "center", "valign": "vcenter",
+            "num_format": NUM_MM_VAR,
+            "bottom": 1, "bottom_color": "#E4E7EC",
+        })
+        fmt_cat_var_pos_a = workbook.add_format({
+            "font_size": 8, "font_color": VERDE_KPI, "bg_color": GRIS_FONDO,
+            "align": "center", "valign": "vcenter",
+            "num_format": NUM_MM_VAR,
+            "bottom": 1, "bottom_color": "#E4E7EC",
+        })
+        fmt_cat_var_neg_a = workbook.add_format({
+            "font_size": 8, "font_color": ROJO_KPI, "bg_color": GRIS_FONDO,
+            "align": "center", "valign": "vcenter",
+            "num_format": NUM_MM_VAR,
+            "bottom": 1, "bottom_color": "#E4E7EC",
+        })
+        fmt_cat_pct_pos_r = workbook.add_format({
+            "font_size": 8, "font_color": VERDE_KPI, "bg_color": BLANCO,
+            "align": "center", "valign": "vcenter",
+            "num_format": "+0.00%;-0.00%",
+            "bottom": 1, "bottom_color": "#E4E7EC",
+        })
+        fmt_cat_pct_neg_r = workbook.add_format({
+            "font_size": 8, "font_color": ROJO_KPI, "bg_color": BLANCO,
+            "align": "center", "valign": "vcenter",
+            "num_format": "+0.00%;-0.00%",
+            "bottom": 1, "bottom_color": "#E4E7EC",
+        })
+        fmt_cat_pct_pos_a = workbook.add_format({
+            "font_size": 8, "font_color": VERDE_KPI, "bg_color": GRIS_FONDO,
+            "align": "center", "valign": "vcenter",
+            "num_format": "+0.00%;-0.00%",
+            "bottom": 1, "bottom_color": "#E4E7EC",
+        })
+        fmt_cat_pct_neg_a = workbook.add_format({
+            "font_size": 8, "font_color": ROJO_KPI, "bg_color": GRIS_FONDO,
+            "align": "center", "valign": "vcenter",
+            "num_format": "+0.00%;-0.00%",
+            "bottom": 1, "bottom_color": "#E4E7EC",
+        })
+
+        # Encabezados de tabla
+        ws.write(row, 0, "#", fmt_th)
+        ws.merge_range(row, 1, row, 2, "Administradora / Plazo", fmt_th_left)
+        ws.write(row, 3, "Pat. Actual\n(MM)", fmt_th)
+        ws.write(row, 4,
+                 f"Var Abs\n({fecha_ref.strftime('%d/%m')} vs "
+                 f"{fecha_prev.strftime('%d/%m')})", fmt_th)
+        ws.write(row, 5, "Var %", fmt_th)
+        ws.set_row(row, 28)
         row += 1
 
         tbl3_start = row
         var_sorted = var_diaria.reindex(admins_orden)
+        all_cats_list = list(CATEGORIAS_PLAZO) + [CATEGORIA_SIN_CLASIFICAR]
 
-        for admin in admins_orden:
-            val = var_sorted.get(admin, 0)
-            prev_val = pat_admin.get(admin, 0) - val
-            pct = val / abs(prev_val) if prev_val != 0 else 0
-            lbl_fmt = fmt_lbl_fideval if admin == ADMIN_PRINCIPAL else fmt_lbl
-            ws.write(row, 0, admin, lbl_fmt)
-            ws.write_number(row, 1, val, fmt_data)
-            ws.write_number(row, 2, pct, fmt_pct)
+        # Pre-indexar para lookups eficientes
+        _pat_ref_idx = pat_admin_cat.set_index(["GRUPO_ADMIN", "CATEGORIA"])
+
+        for i, admin in enumerate(admins_orden):
+            val_var = var_sorted.get(admin, 0)
+            val_pat = pat_admin.get(admin, 0)
+            prev_val = val_pat - val_var
+            pct = val_var / abs(prev_val) if prev_val != 0 else 0
+            is_fv = admin == ADMIN_PRINCIPAL
+            is_alt = i % 2 == 1
+            ws.set_row(row, 20)
+
+            # --- Fila principal de la administradora ---
+            if is_fv:
+                ws.write_number(row, 0, i + 1, fmt_rank_fv)
+                ws.merge_range(row, 1, row, 2, admin, fmt_fv_lbl)
+                ws.write_number(row, 3, val_pat, fmt_fv_num)
+                ws.write_number(row, 4, val_var, fmt_var_fv)
+                ws.write_number(row, 5, pct, fmt_pct_fv)
+            else:
+                r_fmt = fmt_rank_alt if is_alt else fmt_rank
+                l_fmt = fmt_d2_lbl if is_alt else fmt_d1_lbl
+                n_fmt = fmt_d2_num if is_alt else fmt_d1_num
+                v_fmt = (fmt_var_pos_alt if is_alt else fmt_var_pos) \
+                    if val_var >= 0 else \
+                    (fmt_var_neg_alt if is_alt else fmt_var_neg)
+                p_fmt = (fmt_pct_pos_alt if is_alt else fmt_pct_pos) \
+                    if val_var >= 0 else \
+                    (fmt_pct_neg_alt if is_alt else fmt_pct_neg)
+                ws.write_number(row, 0, i + 1, r_fmt)
+                ws.merge_range(row, 1, row, 2, admin, l_fmt)
+                ws.write_number(row, 3, val_pat, n_fmt)
+                ws.write_number(row, 4, val_var, v_fmt)
+                ws.write_number(row, 5, pct, p_fmt)
             row += 1
+
+            # --- Sub-filas por categoría de plazo ---
+            for cat in all_cats_list:
+                # Patrimonio actual de esta admin+cat
+                cat_ref_val = 0.0
+                if (admin, cat) in _pat_ref_idx.index:
+                    cat_ref_val = _pat_ref_idx.loc[(admin, cat), "PATRIMONIO"]
+                    if hasattr(cat_ref_val, "__iter__"):
+                        cat_ref_val = float(cat_ref_val.sum())
+
+                # Patrimonio anterior
+                cat_prev_val = 0.0
+                if pat_prev_cat is not None and (admin, cat) in pat_prev_cat.index:
+                    cat_prev_val = float(pat_prev_cat.loc[(admin, cat)])
+
+                cat_var = cat_ref_val - cat_prev_val
+
+                # Solo mostrar si hay datos en alguno de los periodos
+                if cat_ref_val == 0 and cat_prev_val == 0:
+                    continue
+
+                cat_pct = cat_var / abs(cat_prev_val) if cat_prev_val != 0 else 0
+
+                ws.set_row(row, 16, None, {"level": 1, "hidden": False})
+
+                # Selección de formatos según fila par/impar
+                cl = fmt_cat_lbl_alt if is_alt else fmt_cat_lbl_res
+                cn = fmt_cat_num_alt if is_alt else fmt_cat_num_res
+                if cat_var >= 0:
+                    cv = fmt_cat_var_pos_a if is_alt else fmt_cat_var_pos_r
+                    cp = fmt_cat_pct_pos_a if is_alt else fmt_cat_pct_pos_r
+                else:
+                    cv = fmt_cat_var_neg_a if is_alt else fmt_cat_var_neg_r
+                    cp = fmt_cat_pct_neg_a if is_alt else fmt_cat_pct_neg_r
+
+                ws.write(row, 0, "", cl)
+                ws.merge_range(row, 1, row, 2, f"  {cat}", cl)
+                ws.write_number(row, 3, cat_ref_val, cn)
+                ws.write_number(row, 4, cat_var, cv)
+                ws.write_number(row, 5, cat_pct, cp)
+                row += 1
+
         tbl3_end = row - 1
 
-        chart3 = workbook.add_chart({"type": "bar"})
-        chart3.add_series({
-            "name":       "Variación Diaria",
-            "categories": [ws_name, tbl3_start, 0, tbl3_end, 0],
-            "values":     [ws_name, tbl3_start, 1, tbl3_end, 1],
-            "fill":       {"color": "#2E75B6"},
-            "border":     {"color": AZUL_FIDEVAL},
-        })
-        chart3.set_title({
+        # Fila TOTAL variación
+        ws.set_row(row, 22)
+        ws.write(row, 0, "", fmt_total_lbl)
+        ws.merge_range(row, 1, row, 2, "TOTAL MERCADO", fmt_total_lbl)
+        ws.write_number(row, 3, total_mercado, fmt_total_num)
+        ws.write_number(row, 4, var_total_dia, fmt_total_num)
+        pct_total = (var_total_dia / abs(total_mercado - var_total_dia)
+                     if (total_mercado - var_total_dia) != 0 else 0)
+        ws.write_number(row, 5, pct_total, fmt_total_pct)
+        row += 1
+
+        # --- Gráfico Variación Diaria: barras (solo filas admin) ---
+        # Recolectar filas de admin para el chart
+        admin_rows_for_chart = []
+        scan = tbl3_start
+        for i, admin in enumerate(admins_orden):
+            admin_rows_for_chart.append(scan)
+            # Contar sub-filas de categoría escritas para esta admin
+            n_subcats = 0
+            for cat in all_cats_list:
+                cat_ref_v = 0.0
+                if (admin, cat) in _pat_ref_idx.index:
+                    cat_ref_v = _pat_ref_idx.loc[(admin, cat), "PATRIMONIO"]
+                    if hasattr(cat_ref_v, "__iter__"):
+                        cat_ref_v = float(cat_ref_v.sum())
+                cat_prev_v = 0.0
+                if pat_prev_cat is not None and (admin, cat) in pat_prev_cat.index:
+                    cat_prev_v = float(pat_prev_cat.loc[(admin, cat)])
+                if cat_ref_v != 0 or cat_prev_v != 0:
+                    n_subcats += 1
+            scan += 1 + n_subcats
+
+        chart_var = workbook.add_chart({"type": "bar"})
+        # Crear series individualmente para las filas de admin
+        for idx, arow in enumerate(admin_rows_for_chart):
+            chart_var.add_series({
+                "name":       [ws_name, arow, 1],
+                "categories": [ws_name, arow, 1, arow, 1],
+                "values":     [ws_name, arow, 4, arow, 4],
+                "fill":       {"color": COLORES_DOUGHNUT[
+                    idx % len(COLORES_DOUGHNUT)
+                ]},
+                "border":     {"color": COLORES_DOUGHNUT[
+                    idx % len(COLORES_DOUGHNUT)
+                ]},
+                "gap":        60,
+            })
+
+        chart_var.set_title({
             "name": (
-                f"Variación Diaria Patrimonio "
-                f"({fecha_ref.strftime('%d/%m')} vs "
+                f"Variación Diaria ({fecha_ref.strftime('%d/%m')} vs "
                 f"{fecha_prev.strftime('%d/%m')})"
-            )
+            ),
+            "name_font": {"size": 11, "bold": True, "color": AZUL_OSCURO},
         })
-        chart3.set_x_axis({"num_format": "#,##0"})
-        chart3.set_y_axis({"reverse": True})
-        chart3.set_legend({"none": True})
-        chart3.set_size({"width": 700, "height": 400})
-        chart3.set_style(10)
-        ws.insert_chart(tbl3_start, 4, chart3)
+        chart_var.set_x_axis({
+            "num_format": '#,##0,, "MM"',
+            "major_gridlines": {
+                "visible": True, "line": {"color": "#E4E7EC"},
+            },
+            "line": {"color": "#E4E7EC"},
+            "label_font": {"size": 8, "color": GRIS_TEXTO},
+        })
+        chart_var.set_y_axis({
+            "reverse": True,
+            "line": {"none": True},
+            "label_font": {"size": 8, "color": GRIS_TEXTO},
+        })
+        chart_var.set_legend({"none": True})
+        chart_var.set_size({"width": 580, "height": 420})
+        chart_var.set_chartarea({
+            "border": {"none": True},
+            "fill": {"none": True},
+        })
+        chart_var.set_plotarea({
+            "border": {"none": True},
+            "fill": {"none": True},
+        })
+        ws.insert_chart(tbl3_start, 7, chart_var, {"x_offset": 10})
 
-    # Anchos de columna
-    ws.set_column(0, 0, 30)
-    ws.set_column(1, 1 + len(CATEGORIAS_PLAZO), 16)
+        # Outline settings
+        ws.outline_settings(True, False, False, False)
 
-    log.info("  Hoja Resumen Ejecutivo creada con gráficos")
+    # ================================================================
+    # CONFIGURACIÓN DE COLUMNAS
+    # ================================================================
+    ws.set_column(0, 0, 5)       # #
+    ws.set_column(1, 2, 16)      # Administradora (merged)
+    ws.set_column(3, 3, 18)      # Patrimonio (MM)
+    ws.set_column(4, 5, 14)      # Var / %
+    ws.set_column(6, 6, 2)       # separador
+    ws.set_column(7, 12, 14)     # zona de gráficos
+
+    ws.hide_gridlines(2)  # Ocultar líneas de cuadrícula
+    ws.set_landscape()
+    ws.set_paper(9)  # A4
+    ws.fit_to_pages(1, 0)
+
+    log.info("  Hoja Resumen Ejecutivo creada con diseño profesional")
 
 
 # ---------------------------------------------------------------------------
@@ -1351,7 +1993,8 @@ def generar_reporte_visual() -> str | None:
                 columns="FECHA",
                 aggfunc="sum",
             )
-            pivot_admin = pivot_admin.sort_index(axis=1)
+            # Ordenar fechas: MÁS RECIENTE PRIMERO (mejora scroll horizontal)
+            pivot_admin = pivot_admin.sort_index(axis=1, ascending=False)
 
             log.info(
                 f"  Pivot admin: {pivot_admin.shape[0]} admins x "
@@ -1373,7 +2016,7 @@ def generar_reporte_visual() -> str | None:
                 aggfunc="sum",
             )
             if not pivot_cat.empty:
-                pivot_cat = pivot_cat.sort_index(axis=1)
+                pivot_cat = pivot_cat.sort_index(axis=1, ascending=False)
 
             # Mismas fechas en ambos pivots
             todas_fechas = pivot_admin.columns.tolist()
@@ -1394,7 +2037,8 @@ def generar_reporte_visual() -> str | None:
             # --- Construir filas de la tabla ---
             # TODAS las admins: FIDEVAL primero, luego por patrimonio desc
             todas_admins = pivot_admin.index.tolist()
-            ultima_fecha = todas_fechas[-1] if todas_fechas else None
+            # Con orden descendente, la fecha más reciente es el 1er elem
+            ultima_fecha = todas_fechas[0] if todas_fechas else None
 
             if ultima_fecha is not None:
                 admins_sorted = (
