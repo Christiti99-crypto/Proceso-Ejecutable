@@ -1993,8 +1993,8 @@ def generar_reporte_visual() -> str | None:
                 columns="FECHA",
                 aggfunc="sum",
             )
-            # Ordenar fechas: MÁS RECIENTE PRIMERO (mejora scroll horizontal)
-            pivot_admin = pivot_admin.sort_index(axis=1, ascending=False)
+            # Ordenar fechas cronológicamente (izquierda → derecha)
+            pivot_admin = pivot_admin.sort_index(axis=1)
 
             log.info(
                 f"  Pivot admin: {pivot_admin.shape[0]} admins x "
@@ -2016,7 +2016,7 @@ def generar_reporte_visual() -> str | None:
                 aggfunc="sum",
             )
             if not pivot_cat.empty:
-                pivot_cat = pivot_cat.sort_index(axis=1, ascending=False)
+                pivot_cat = pivot_cat.sort_index(axis=1)
 
             # Mismas fechas en ambos pivots
             todas_fechas = pivot_admin.columns.tolist()
@@ -2037,8 +2037,8 @@ def generar_reporte_visual() -> str | None:
             # --- Construir filas de la tabla ---
             # TODAS las admins: FIDEVAL primero, luego por patrimonio desc
             todas_admins = pivot_admin.index.tolist()
-            # Con orden descendente, la fecha más reciente es el 1er elem
-            ultima_fecha = todas_fechas[0] if todas_fechas else None
+            # Con orden cronológico, la fecha más reciente es el último elem
+            ultima_fecha = todas_fechas[-1] if todas_fechas else None
 
             if ultima_fecha is not None:
                 admins_sorted = (
