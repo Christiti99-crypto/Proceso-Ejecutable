@@ -109,13 +109,13 @@ jobs:
 
   # =====================================================
   # JOB 2: SCRAPE CARACTERÍSTICAS - Extraer permanencia
-  #         mínima y datos de cada fondo via Selenium
+  #         mínima y datos de cada fondo via requests
   #         (corre EN PARALELO con Job 1)
   # =====================================================
   scrape-caracteristicas:
     name: "02 - Scrape Características"
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
 
     steps:
       - name: Checkout repositorio
@@ -126,19 +126,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      # Chrome ya viene preinstalado en ubuntu-latest de GitHub Actions
-      - name: Verificar Chrome
-        run: |
-          echo "=== Chrome ==="
-          google-chrome --version || google-chrome-stable --version || echo "Chrome no encontrado"
-          echo ""
-          echo "=== ChromeDriver ==="
-          chromedriver --version || echo "ChromeDriver no encontrado"
-
       - name: Instalar dependencias
-        run: |
-          pip install -r requirements.txt
-          pip install selenium webdriver-manager
+        run: pip install -r requirements.txt
 
       - name: Crear directorios
         run: mkdir -p data/caracteristicas "BDD Final/debug"
@@ -165,8 +154,10 @@ jobs:
           import json
           with open('data/caracteristicas/.checkpoint_caract.json') as f:
               data = json.load(f)
-          n = len(data.get('fondos_procesados', []))
+          n = len(data.get('procesados', []))
+          r = len(data.get('resultados', []))
           print(f'  Fondos procesados previamente: {n}')
+          print(f'  Resultados guardados: {r}')
           " 2>/dev/null || echo "  (no se pudo leer)"
           else
             echo "Sin checkpoint - scraping completo desde cero"
@@ -174,7 +165,7 @@ jobs:
 
       - name: Ejecutar scraping características
         run: python Scripts/05_scrape_caracteristicas_fondo.py
-        timeout-minutes: 45
+        timeout-minutes: 100
 
       - name: Subir datos características
         if: always()
@@ -187,15 +178,6 @@ jobs:
             clasificacion_fondos_plazo.csv
           include-hidden-files: true
           retention-days: 30
-
-      - name: Subir screenshots de debug
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: debug-screenshots
-          path: BDD Final/debug/
-          if-no-files-found: ignore
-          retention-days: 3
 
   # =====================================================
   # JOB 3: CONSOLIDACION - Unir todos los Excel en uno
