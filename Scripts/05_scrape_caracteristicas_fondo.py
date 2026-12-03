@@ -427,15 +427,77 @@ def _click_detalle(session, url_listado: str, vs_listado: str, link_id: str):
 # MENU "FICHA DE REGISTRO" (fallback si características no están visibles)
 # =========================================================================
 
+def _click_menu_ajax(session, url_post: str, ficha_id: str,
+                     form_name: str, vs: str) -> tuple:
+    """Ejecutar un click de menú por AJAX POST.
+    Returns: (xml_response, args, vs_actualizado)
+    """
+    resp = request_con_reintentos(
+        session, "POST", url_post,
+        headers=HEADERS_AJAX,
+        data={
+            "javax.faces.partial.ajax": "true",
+            "javax.faces.source": ficha_id,
+            "javax.faces.partial.execute": "@all",
+            "javax.faces.partial.render": "@all",
+            ficha_id: ficha_id,
+            form_name: form_name,
+            "javax.faces.ViewState": vs,
+        },
+    )
+    xml = resp.text
+    args = extraer_args_ajax(xml)
+    vs = extraer_viewstate_ajax(xml) or vs
+    return xml, args, vs
+
+
+def _buscar_caract_en_xml(xml: str, label: str) -> str:
+    """Buscar texto de características dentro de un AJAX XML response.
+
+    Intenta:
+      1. Cada <update> CDATA del XML
+      2. El XML completo como texto plano
+
+    Returns: texto de características o ''.
+    """
+    # Buscar en cada update CDATA
+    updates = re.findall(
+        r'<update\s+id="([^"]+)">\s*<!\[CDATA\[(.*?)\]\]>',
+        xml, re.DOTALL
+    )
+    for uid, content in updates:
+        if uid == "javax.faces.ViewState" or len(content) < 100:
+            continue
+        texto = _extraer_texto_caracteristicas(content)
+        if texto:
+            log.info(f"  [{label}] Características en update '{uid}'")
+            return texto
+        log.info(f"  [{label}] Update '{uid}': {len(content)} chars (sin caract.)")
+
+    # Intentar en el XML completo como texto plano
+    texto = _extraer_texto_caracteristicas(xml)
+    if texto:
+        log.info(f"  [{label}] Características en XML directo")
+        return texto
+
+    return ""
+
+
 def _intentar_menu_ficha(session, html_detalle: str, url_detalle: str) -> str:
     """Si las características no están en el HTML inicial, intenta clickear
-    el menú 'Ficha de Registro' por AJAX.
+    el menú 'Ficha de Registro' / 'Características' por AJAX.
+
+    Flujo PrimeFaces típico:
+      1. Click menú → respuesta con CAPTCHA (contenido bloqueado)
+      2. Resolver CAPTCHA → se desbloquea la página (sin contenido aún)
+      3. RE-CLICK menú → ahora sí carga el contenido
 
     Returns:
         texto de la sección de características, o '' si falla.
     """
     soup = BeautifulSoup(html_detalle, "html.parser")
 
+    # --- Buscar link de menú: "Ficha", "Características" ---
     ficha_id = None
     for a in soup.find_all("a"):
         t = (a.get_text() or "").strip().lower()
@@ -448,36 +510,47 @@ def _intentar_menu_ficha(session, html_detalle: str, url_detalle: str) -> str:
         log.info("No se encontró menú 'Ficha de Registro' en el HTML.")
         return ""
 
-    log.info(f"Clickeando menú 'Ficha de Registro' (id={ficha_id})...")
+    # --- Derivar el form name del ID del link ---
+    # Ejemplo: frmMenuMovil:menuCaracteristicasFondo → form = frmMenuMovil
+    if ":" in ficha_id:
+        form_name = ficha_id.rsplit(":", 1)[0]
+    else:
+        form_name = MENU_FORM
+
+    log.info(f"Menú encontrado: id={ficha_id}  form={form_name}")
+
     vs = extraer_viewstate_html(html_detalle)
     if not vs:
+        log.warning("No se pudo extraer ViewState del HTML de detalle.")
         return ""
 
-    url_post = extraer_form_action(html_detalle, MENU_FORM) or url_detalle
+    url_post = extraer_form_action(html_detalle, form_name) or url_detalle
+    log.info(f"  URL POST: {url_post[:80]}...")
 
-    resp = request_con_reintentos(
-        session, "POST", url_post,
-        headers=HEADERS_AJAX,
-        data={
-            "javax.faces.partial.ajax": "true",
-            "javax.faces.source": ficha_id,
-            "javax.faces.partial.execute": "@all",
-            "javax.faces.partial.render": f"{PANEL_INFO} {CAPTCHA_PANEL}",
-            ficha_id: ficha_id,
-            MENU_FORM: MENU_FORM,
-            "javax.faces.ViewState": vs,
-        },
-    )
-    xml = resp.text
+    # ================================================================
+    # PASO 1: Click menú (probablemente dispara CAPTCHA)
+    # ================================================================
+    log.info("PASO 1: Click menú...")
+    xml, args, vs = _click_menu_ajax(session, url_post, ficha_id, form_name, vs)
+    _guardar_debug("ficha_paso1_menu.xml", xml[:80_000])
+    log.info(f"  Respuesta: {len(xml)} chars | args keys: {list(args.keys())[:8]}")
 
-    # --- CAPTCHA ---
-    args = extraer_args_ajax(xml)
+    # Verificar si ya tenemos contenido (caso sin CAPTCHA)
+    texto = _buscar_caract_en_xml(xml, "paso1")
+    if texto:
+        return texto
+
+    # ================================================================
+    # PASO 2: Resolver CAPTCHA si lo pide
+    # ================================================================
+    captcha_resuelto = False
     if _requiere_captcha(args, xml):
-        log.info("CAPTCHA en Ficha — resolviendo ALTCHA...")
+        log.info("PASO 2: CAPTCHA detectado — resolviendo ALTCHA...")
         solucion = resolver_altcha(session)
         if not solucion:
+            log.warning("No se pudo resolver ALTCHA.")
             return ""
-        vs = extraer_viewstate_ajax(xml) or vs
+
         resp = request_con_reintentos(
             session, "POST", url_post,
             headers=HEADERS_AJAX,
@@ -485,7 +558,7 @@ def _intentar_menu_ficha(session, html_detalle: str, url_detalle: str) -> str:
                 "javax.faces.partial.ajax": "true",
                 "javax.faces.source": CAPTCHA_BTN_POPUP,
                 "javax.faces.partial.execute": "@all",
-                "javax.faces.partial.render": f"{PANEL_INFO} {CAPTCHA_PANEL}",
+                "javax.faces.partial.render": "@all",
                 CAPTCHA_BTN_POPUP: CAPTCHA_BTN_POPUP,
                 CAPTCHA_FORM: CAPTCHA_FORM,
                 CAPTCHA_PAYLOAD: solucion,
@@ -493,12 +566,105 @@ def _intentar_menu_ficha(session, html_detalle: str, url_detalle: str) -> str:
             },
         )
         xml = resp.text
+        args = extraer_args_ajax(xml)
+        vs = extraer_viewstate_ajax(xml) or vs
+        captcha_resuelto = True
+        _guardar_debug("ficha_paso2_captcha.xml", xml[:80_000])
+        log.info(f"  CAPTCHA OK. Respuesta: {len(xml)} chars | args: {list(args.keys())[:8]}")
 
-    html_panel = extraer_update_cdata(xml, PANEL_INFO)
-    if not html_panel:
-        return ""
+        # Verificar si el CAPTCHA trajo el contenido
+        texto = _buscar_caract_en_xml(xml, "paso2")
+        if texto:
+            return texto
 
-    return _extraer_texto_caracteristicas(html_panel)
+        # Verificar si hay redirect (parametro)
+        if args.get("parametro"):
+            log.info(f"  Redirect tras CAPTCHA: p={args['parametro'][:50]}...")
+            url_ficha = f"{INFO_URL}?p={args['parametro']}"
+            origen = args.get("origen", args.get("parametro2", ""))
+            if origen:
+                url_ficha += f"&o={origen}"
+            html_redir = request_con_reintentos(session, "GET", url_ficha).text
+            _guardar_debug("ficha_paso2_redirect.html", html_redir[:80_000])
+            texto = _extraer_texto_caracteristicas(html_redir)
+            if texto:
+                log.info("  Características encontradas tras redirect GET")
+                return texto
+    else:
+        log.info("  Sin CAPTCHA.")
+
+    # ================================================================
+    # PASO 3: RE-CLICK menú después del CAPTCHA
+    # En PrimeFaces, resolver el CAPTCHA solo "desbloquea" la página.
+    # Hay que re-clickear el menú para que cargue el contenido.
+    # ================================================================
+    if captcha_resuelto:
+        log.info("PASO 3: Re-click menú post-CAPTCHA...")
+        esperar(1, 0.5)
+        xml, args, vs = _click_menu_ajax(session, url_post, ficha_id, form_name, vs)
+        _guardar_debug("ficha_paso3_reclick.xml", xml[:80_000])
+        log.info(f"  Respuesta: {len(xml)} chars | args: {list(args.keys())[:8]}")
+
+        # Si pide CAPTCHA de nuevo, resolver y reintentar una vez más
+        if _requiere_captcha(args, xml):
+            log.info("  CAPTCHA de nuevo en re-click. Resolviendo...")
+            solucion = resolver_altcha(session)
+            if solucion:
+                resp = request_con_reintentos(
+                    session, "POST", url_post,
+                    headers=HEADERS_AJAX,
+                    data={
+                        "javax.faces.partial.ajax": "true",
+                        "javax.faces.source": CAPTCHA_BTN_POPUP,
+                        "javax.faces.partial.execute": "@all",
+                        "javax.faces.partial.render": "@all",
+                        CAPTCHA_BTN_POPUP: CAPTCHA_BTN_POPUP,
+                        CAPTCHA_FORM: CAPTCHA_FORM,
+                        CAPTCHA_PAYLOAD: solucion,
+                        "javax.faces.ViewState": vs,
+                    },
+                )
+                xml = resp.text
+                args = extraer_args_ajax(xml)
+                vs = extraer_viewstate_ajax(xml) or vs
+
+        texto = _buscar_caract_en_xml(xml, "paso3")
+        if texto:
+            return texto
+
+        # Redirect en paso 3
+        if args.get("parametro"):
+            log.info(f"  Redirect paso 3: p={args['parametro'][:50]}...")
+            url_ficha = f"{INFO_URL}?p={args['parametro']}"
+            origen = args.get("origen", args.get("parametro2", ""))
+            if origen:
+                url_ficha += f"&o={origen}"
+            html_redir = request_con_reintentos(session, "GET", url_ficha).text
+            _guardar_debug("ficha_paso3_redirect.html", html_redir[:80_000])
+            texto = _extraer_texto_caracteristicas(html_redir)
+            if texto:
+                log.info("  Características encontradas tras redirect paso 3")
+                return texto
+
+    # ================================================================
+    # PASO 4 (último recurso): Recargar la URL de detalle completa
+    # Quizás la sesión ya tiene el contexto correcto y la recarga
+    # muestra las características
+    # ================================================================
+    log.info("PASO 4: Recargando URL de detalle...")
+    html_recarga = request_con_reintentos(session, "GET", url_detalle).text
+    _guardar_debug("ficha_paso4_recarga.html", html_recarga[:80_000])
+    texto = _extraer_texto_caracteristicas(html_recarga)
+    if texto:
+        log.info("Características encontradas tras recargar detalle")
+        return texto
+
+    log.warning(
+        f"Sin características tras 4 pasos. "
+        f"XML último: {len(xml)} chars. "
+        f"Revisar archivos debug en {DEBUG_DIR}"
+    )
+    return ""
 
 
 # =========================================================================
@@ -531,6 +697,9 @@ def scrape_caract_fondo(session, url_listado: str, vs_listado: str,
     html_detalle = request_con_reintentos(session, "GET", url_detalle).text
     esperar(PAUSA_ENTRE_PASOS["base"], PAUSA_ENTRE_PASOS["jitter"])
 
+    # Guardar HTML inicial para debug (solo los primeros fondos)
+    _guardar_debug(f"detalle_inicial_{ruc}.html", html_detalle[:80_000])
+
     # 3) Extraer texto de características
     texto = _extraer_texto_caracteristicas(html_detalle)
 
@@ -542,6 +711,7 @@ def scrape_caract_fondo(session, url_listado: str, vs_listado: str,
 
     if not texto:
         _guardar_debug(f"caract_no_encontrada_{ruc}.html", html_detalle[:80_000])
+        log.warning(f"HTML detalle: {len(html_detalle)} chars")
         return {"status": "sin_caracteristicas", "vs_listado": vs_listado}
 
     # 4) Parsear campos
