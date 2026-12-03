@@ -956,6 +956,13 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     ws = workbook.add_worksheet(ws_name)
     writer.sheets[ws_name] = ws
 
+    # Hoja auxiliar oculta para datos de pie charts (evita problemas con
+    # columnas ocultas que no renderizan en Excel Online / versiones antiguas)
+    _AUX_SHEET = "_aux_charts"
+    ws_aux = workbook.add_worksheet(_AUX_SHEET)
+    ws_aux.hide()
+    _aux_row = 0  # cursor de escritura en la hoja auxiliar
+
     fecha_ref_str = fecha_ref.strftime("%d/%m/%Y") if fecha_ref else "N/D"
 
     # --- Preparar datos ---
@@ -1074,9 +1081,7 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     NUM_MM = '#,##0,, "MM"'
     NUM_MM_VAR = '+#,##0.00,, "MM";-#,##0.00,, "MM";0.00 "MM"'
 
-    # Columnas ocultas para datos auxiliares de pie charts
-    _AUX_COL_NAME = 20   # columna U
-    _AUX_COL_VAL  = 21   # columna V
+    # (Datos auxiliares de pie charts ahora en hoja oculta _aux_charts)
 
     # Tabla datos — filas alternas
     def _fmt_row(bg: str, bold: bool = False, num: str = NUM_MM,
@@ -1419,27 +1424,27 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     row += 1
 
     # --- Gráfico: Pastel (Pie) por Categoría de Plazo ---
-    # Escribir datos auxiliares para el pie (totales por categoría)
-    pie_cat_start_row = tbl2_end + 3
+    # Escribir datos auxiliares en hoja oculta _aux_charts
     cats_con_datos = []
     for ci, cat in enumerate(all_cats):
         total_cat = pivot_cat[cat].sum()
         if total_cat > 0:
             cats_con_datos.append((cat, total_cat, ci))
 
-    # Escribir datos auxiliares en columnas ocultas
+    pie_cat_aux_start = _aux_row
     for idx, (cat, total_cat, ci) in enumerate(cats_con_datos):
-        ws.write(pie_cat_start_row + idx, _AUX_COL_NAME, cat)
-        ws.write_number(pie_cat_start_row + idx, _AUX_COL_VAL, total_cat)
-    pie_cat_end_row = pie_cat_start_row + len(cats_con_datos) - 1
+        ws_aux.write(pie_cat_aux_start + idx, 0, cat)
+        ws_aux.write_number(pie_cat_aux_start + idx, 1, total_cat)
+    pie_cat_aux_end = pie_cat_aux_start + len(cats_con_datos) - 1
+    _aux_row = pie_cat_aux_end + 2  # dejar espacio
 
     chart_pie_cat = workbook.add_chart({"type": "pie"})
     chart_pie_cat.add_series({
         "name":       "Composición por Categoría",
-        "categories": [ws_name, pie_cat_start_row, _AUX_COL_NAME,
-                        pie_cat_end_row, _AUX_COL_NAME],
-        "values":     [ws_name, pie_cat_start_row, _AUX_COL_VAL,
-                        pie_cat_end_row, _AUX_COL_VAL],
+        "categories": [_AUX_SHEET, pie_cat_aux_start, 0,
+                        pie_cat_aux_end, 0],
+        "values":     [_AUX_SHEET, pie_cat_aux_start, 1,
+                        pie_cat_aux_end, 1],
         "points": [
             {"fill": {"color": COLORES_CAT[item[2]] if item[2] < len(COLORES_CAT)
                        else "#9E9E9E"}}
@@ -1470,6 +1475,7 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
         "fill":   {"none": True},
     })
 
+    chart_pie_cat.set_style(26)
     ws.insert_chart(row + 1, 0, chart_pie_cat, {"x_offset": 15})
     row += 25
 
@@ -1676,22 +1682,23 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
         row += 1
 
         # --- Gráfico Pastel (Pie): Patrimonio por Administradora ---
-        # Escribir datos auxiliares ocultos para el pie chart
-        pie_var_start = tbl3_end + 3
+        # Escribir datos auxiliares en hoja oculta _aux_charts
         admins_con_pat = [(adm, pat_admin.get(adm, 0)) for adm in admins_orden
                           if pat_admin.get(adm, 0) > 0]
+        pie_var_aux_start = _aux_row
         for idx, (adm, pat_val) in enumerate(admins_con_pat):
-            ws.write(pie_var_start + idx, _AUX_COL_NAME, adm)
-            ws.write_number(pie_var_start + idx, _AUX_COL_VAL, pat_val)
-        pie_var_end = pie_var_start + len(admins_con_pat) - 1
+            ws_aux.write(pie_var_aux_start + idx, 0, adm)
+            ws_aux.write_number(pie_var_aux_start + idx, 1, pat_val)
+        pie_var_aux_end = pie_var_aux_start + len(admins_con_pat) - 1
+        _aux_row = pie_var_aux_end + 2  # dejar espacio
 
         chart_pie_var = workbook.add_chart({"type": "pie"})
         chart_pie_var.add_series({
             "name":       "Patrimonio por Administradora",
-            "categories": [ws_name, pie_var_start, _AUX_COL_NAME,
-                            pie_var_end, _AUX_COL_NAME],
-            "values":     [ws_name, pie_var_start, _AUX_COL_VAL,
-                            pie_var_end, _AUX_COL_VAL],
+            "categories": [_AUX_SHEET, pie_var_aux_start, 0,
+                            pie_var_aux_end, 0],
+            "values":     [_AUX_SHEET, pie_var_aux_start, 1,
+                            pie_var_aux_end, 1],
             "points": [
                 {"fill": {"color": COLORES_DOUGHNUT[
                     idx % len(COLORES_DOUGHNUT)
@@ -1725,6 +1732,7 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
             "border": {"none": True},
             "fill":   {"none": True},
         })
+        chart_pie_var.set_style(26)
         ws.insert_chart(tbl3_start, 7, chart_pie_var, {"x_offset": 10})
 
         # Outline settings
@@ -1739,8 +1747,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     ws.set_column(4, 5, 14)      # Var / %
     ws.set_column(6, 6, 2)       # separador
     ws.set_column(7, 12, 14)     # zona de gráficos
-    # Ocultar columnas auxiliares de datos para pie charts
-    ws.set_column(_AUX_COL_NAME, _AUX_COL_VAL, None, None, {"hidden": True})
 
     ws.hide_gridlines(2)  # Ocultar líneas de cuadrícula
     ws.set_landscape()
