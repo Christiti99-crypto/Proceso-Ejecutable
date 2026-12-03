@@ -141,7 +141,7 @@ jobs:
           pip install selenium webdriver-manager
 
       - name: Crear directorios
-        run: mkdir -p data/caracteristicas
+        run: mkdir -p data/caracteristicas "BDD Final/debug"
 
       # ─── Recuperar checkpoint de ejecución anterior ───
       - name: Recuperar checkpoint características
@@ -187,6 +187,15 @@ jobs:
             clasificacion_fondos_plazo.csv
           include-hidden-files: true
           retention-days: 30
+
+      - name: Subir screenshots de debug
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-screenshots
+          path: BDD Final/debug/
+          if-no-files-found: ignore
+          retention-days: 3
 
   # =====================================================
   # JOB 3: CONSOLIDACION - Unir todos los Excel en uno
