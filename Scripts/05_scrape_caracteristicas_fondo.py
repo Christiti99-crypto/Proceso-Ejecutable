@@ -69,13 +69,17 @@ FILE_CLASIF   = Path("clasificacion_fondos_plazo.csv")
 FILE_CKPT     = DIR_CARACT / ".checkpoint_caract.json"
 
 # Tiempos de espera (segundos)
-WAIT_PAGE     = 4
-WAIT_AJAX     = 3
-WAIT_TAB      = 2
+WAIT_PAGE     = 8        # Aumentado: GH Actions es más lento
+WAIT_AJAX     = 4
+WAIT_TAB      = 3
 MAX_RETRY     = 3
 WAIT_BETWEEN  = 1
+WAIT_TILE_MAX = 30       # Máx espera para que tiles aparezcan
+NAV_RETRIES   = 3        # Reintentos de navegación inicial
 
 DIR_CARACT.mkdir(parents=True, exist_ok=True)
+DIR_DEBUG = Path("BDD Final/debug")
+DIR_DEBUG.mkdir(parents=True, exist_ok=True)
 
 
 def ts():
@@ -582,38 +586,232 @@ def js_eval(driver: webdriver.Chrome, js_code: str) -> str:
         return None
 
 
+def _guardar_screenshot_debug(driver: webdriver.Chrome, nombre: str):
+    """Guardar screenshot en carpeta de debug para diagnóstico en GH Actions."""
+    try:
+        path = DIR_DEBUG / f"{nombre}_{datetime.now().strftime('%H%M%S')}.png"
+        driver.save_screenshot(str(path))
+        log(f"  📸 Screenshot guardado: {path}")
+    except Exception as e:
+        log(f"  ⚠ No se pudo guardar screenshot: {e}")
+
+
+def _debug_estado_pagina(driver: webdriver.Chrome, contexto: str):
+    """Imprimir información de diagnóstico sobre el estado actual de la página."""
+    try:
+        titulo = driver.title or "(sin título)"
+        url    = driver.current_url or "(sin URL)"
+        body_len = driver.execute_script(
+            "return (document.body && document.body.innerText) "
+            "? document.body.innerText.length : 0"
+        ) or 0
+        n_imgs = driver.execute_script(
+            "return document.querySelectorAll('img').length"
+        ) or 0
+        n_links = driver.execute_script(
+            "return document.querySelectorAll('a').length"
+        ) or 0
+        log(f"  [{contexto}] Título: {titulo[:80]}")
+        log(f"  [{contexto}] URL: {url[:100]}")
+        log(f"  [{contexto}] Body: {body_len} chars | "
+            f"Imágenes: {n_imgs} | Links: {n_links}")
+    except Exception as e:
+        log(f"  [{contexto}] Error obteniendo estado: {e}")
+
+
+def _esperar_tiles_fondos(driver: webdriver.Chrome) -> bool:
+    """
+    Esperar a que la página del portal cargue completamente y los tiles
+    estén visibles.  Usa WebDriverWait con múltiples estrategias.
+    Retorna True si los tiles se detectaron, False si no.
+    """
+    # Estrategia 1: esperar img con src que contenga "fondos_inversion"
+    try:
+        log("  Esperando tiles (img 'fondos_inversion')...")
+        WebDriverWait(driver, WAIT_TILE_MAX).until(
+            lambda d: d.execute_script("""
+                var imgs = document.querySelectorAll('img');
+                for (var i = 0; i < imgs.length; i++) {
+                    if (imgs[i].src && imgs[i].src.indexOf('fondos_inversion') !== -1)
+                        return true;
+                }
+                return false;
+            """)
+        )
+        log("  ✓ Tile img detectado")
+        return True
+    except TimeoutException:
+        log("  ⚠ Timeout esperando img 'fondos_inversion'")
+
+    # Estrategia 2: esperar enlaces con texto "Fondos de invers"
+    try:
+        log("  Esperando tiles (link con texto 'Fondos')...")
+        WebDriverWait(driver, 10).until(
+            lambda d: d.execute_script("""
+                var links = document.querySelectorAll('a');
+                for (var i = 0; i < links.length; i++) {
+                    if (links[i].textContent.toLowerCase().indexOf('fondos de invers') !== -1)
+                        return true;
+                }
+                return false;
+            """)
+        )
+        log("  ✓ Tile link por texto detectado")
+        return True
+    except TimeoutException:
+        log("  ⚠ Timeout esperando link con texto 'Fondos'")
+
+    # Estrategia 3: esperar que la página tenga al menos N imágenes
+    #   (el portal tiene múltiples tiles con imágenes)
+    try:
+        log("  Esperando renderizado general (≥3 imágenes)...")
+        WebDriverWait(driver, 10).until(
+            lambda d: d.execute_script(
+                "return document.querySelectorAll('img').length >= 3"
+            )
+        )
+        log("  ✓ Página con imágenes cargada")
+        return True
+    except TimeoutException:
+        log("  ⚠ Timeout esperando imágenes generales")
+
+    return False
+
+
 def navegar_a_lista_fondos(driver: webdriver.Chrome) -> dict:
-    """Navegar al portal y llegar a la lista de fondos."""
-    log("Navegando al portal SCVS...")
-    driver.get(PORTAL_URL)
-    time.sleep(WAIT_PAGE)
+    """
+    Navegar al portal y llegar a la lista de fondos.
+    Con reintentos y waits explícitos para ambientes CI/CD.
+    """
+    ultimo_error = None
 
-    # Click en tile "Fondos de inversión"
-    log("Clickeando tile 'Fondos de inversión'...")
-    status = js_eval(driver, JS_CLICK_FONDOS_INV)
+    for intento in range(1, NAV_RETRIES + 1):
+        try:
+            if intento > 1:
+                log(f"\n  ⟳ Reintento de navegación {intento}/{NAV_RETRIES}...")
+                time.sleep(WAIT_PAGE * intento)  # Wait creciente
 
-    if not status or "NOT_FOUND" in str(status):
-        raise RuntimeError("No se encontró el tile 'Fondos de inversión'")
+            log("Navegando al portal SCVS...")
+            driver.get(PORTAL_URL)
 
-    log(f"  Tile: {status}")
-    time.sleep(WAIT_PAGE + WAIT_AJAX)
+            # Esperar carga inicial de la página
+            try:
+                WebDriverWait(driver, 20).until(
+                    lambda d: d.execute_script(
+                        "return document.readyState === 'complete'"
+                    )
+                )
+                log("  Página cargada (readyState=complete)")
+            except TimeoutException:
+                log("  ⚠ Timeout en readyState, continuando...")
 
-    # Capturar URL de la lista
-    list_url = driver.current_url
-    log(f"  URL lista: {list_url[:90]}")
+            # Pausa base + espera explícita de tiles
+            time.sleep(WAIT_PAGE)
+            _debug_estado_pagina(driver, f"pre-tile intento {intento}")
 
-    # Info de paginación
-    pag_json = js_eval(driver, JS_PAGINACION)
-    pag_info = json.loads(pag_json) if pag_json else {
-        "total_filas": 0, "total_paginas": 1, "pagina_actual": 1
-    }
-    log(f"  Fondos en esta página: {pag_info['total_filas']} | "
-        f"Páginas: {pag_info['total_paginas']} | "
-        f"Actual: {pag_info['pagina_actual']}")
-    if pag_info.get("paginator_text"):
-        log(f"  Paginador: {pag_info['paginator_text']}")
+            tiles_ok = _esperar_tiles_fondos(driver)
 
-    return {"url": list_url, "pag_info": pag_info}
+            if not tiles_ok:
+                _guardar_screenshot_debug(driver, f"tiles_no_encontrados_intento{intento}")
+                _debug_estado_pagina(driver, f"post-wait intento {intento}")
+                log(f"  ✗ Tiles no detectados en intento {intento}")
+                ultimo_error = RuntimeError(
+                    f"Tiles no encontrados tras espera (intento {intento})"
+                )
+                # Reiniciar navegador si es el penúltimo intento
+                if intento == NAV_RETRIES - 1:
+                    log("  ⟳ Refrescando página completa...")
+                    driver.refresh()
+                    time.sleep(WAIT_PAGE)
+                continue
+
+            # Click en tile "Fondos de inversión"
+            log("Clickeando tile 'Fondos de inversión'...")
+            status = js_eval(driver, JS_CLICK_FONDOS_INV)
+
+            if not status or "NOT_FOUND" in str(status):
+                _guardar_screenshot_debug(driver, f"tile_click_fail_intento{intento}")
+                log(f"  ✗ JS devolvió: {status}")
+                ultimo_error = RuntimeError(
+                    f"Tile detectado pero click falló: {status} (intento {intento})"
+                )
+                continue
+
+            log(f"  Tile: {status}")
+
+            # Esperar navegación post-click (JSF AJAX)
+            time.sleep(WAIT_AJAX)
+
+            # Esperar a que la URL cambie (redirección JSF)
+            try:
+                WebDriverWait(driver, 20).until(
+                    lambda d: "listado" in d.current_url.lower()
+                    or "preliminar" in d.current_url.lower()
+                    or d.current_url != PORTAL_URL
+                )
+                log("  ✓ Redirección detectada")
+            except TimeoutException:
+                log("  ⚠ Timeout esperando redirección, verificando...")
+
+            time.sleep(WAIT_PAGE)
+
+            # Esperar que la tabla de fondos aparezca
+            try:
+                WebDriverWait(driver, 15).until(
+                    lambda d: d.execute_script("""
+                        var tbodies = document.querySelectorAll(
+                            'tbody.ui-datatable-data, tbody'
+                        );
+                        for (var t = 0; t < tbodies.length; t++) {
+                            if (tbodies[t].querySelectorAll('tr').length > 1)
+                                return true;
+                        }
+                        return false;
+                    """)
+                )
+                log("  ✓ Tabla de fondos visible")
+            except TimeoutException:
+                log("  ⚠ Timeout esperando tabla, continuando con lo que hay")
+
+            # Capturar URL de la lista
+            list_url = driver.current_url
+            log(f"  URL lista: {list_url[:90]}")
+
+            # Info de paginación
+            pag_json = js_eval(driver, JS_PAGINACION)
+            pag_info = json.loads(pag_json) if pag_json else {
+                "total_filas": 0, "total_paginas": 1, "pagina_actual": 1
+            }
+            log(f"  Fondos en esta página: {pag_info['total_filas']} | "
+                f"Páginas: {pag_info['total_paginas']} | "
+                f"Actual: {pag_info['pagina_actual']}")
+            if pag_info.get("paginator_text"):
+                log(f"  Paginador: {pag_info['paginator_text']}")
+
+            # Verificar que realmente hay filas
+            if pag_info["total_filas"] == 0:
+                _guardar_screenshot_debug(driver, f"tabla_vacia_intento{intento}")
+                log("  ⚠ Tabla sin filas, reintentando...")
+                ultimo_error = RuntimeError(
+                    f"Tabla sin filas (intento {intento})"
+                )
+                continue
+
+            # ¡Éxito!
+            return {"url": list_url, "pag_info": pag_info}
+
+        except WebDriverException as e:
+            log(f"  ✗ WebDriver error: {e}")
+            _guardar_screenshot_debug(driver, f"webdriver_error_intento{intento}")
+            ultimo_error = e
+            continue
+
+    # Agotados los reintentos
+    _guardar_screenshot_debug(driver, "nav_fallida_final")
+    raise RuntimeError(
+        f"No se pudo navegar a la lista de fondos tras {NAV_RETRIES} intentos. "
+        f"Último error: {ultimo_error}"
+    )
 
 
 def extraer_filas_tabla(driver: webdriver.Chrome) -> list:
@@ -676,6 +874,24 @@ def volver_a_lista(driver: webdriver.Chrome, list_url: str) -> bool:
     driver.get(list_url)
     time.sleep(WAIT_PAGE)
 
+    # Esperar a que la tabla reaparezca
+    try:
+        WebDriverWait(driver, 15).until(
+            lambda d: d.execute_script("""
+                var tbodies = document.querySelectorAll(
+                    'tbody.ui-datatable-data, tbody'
+                );
+                for (var t = 0; t < tbodies.length; t++) {
+                    if (tbodies[t].querySelectorAll('tr').length > 1)
+                        return true;
+                }
+                return false;
+            """)
+        )
+        return True
+    except TimeoutException:
+        pass
+
     current_url = driver.current_url
     if "listado" in current_url.lower() or "preliminar" in current_url.lower():
         return True
@@ -697,7 +913,28 @@ def ir_a_pagina(driver: webdriver.Chrome, page_num: int) -> bool:
     status = js_eval(driver, js_code)
     log(f"  Paginación → página {page_num}: {status}")
     time.sleep(WAIT_AJAX)
-    return bool(status) and "CLICKED" in str(status)
+
+    if not status or "CLICKED" not in str(status):
+        return False
+
+    # Esperar que la tabla se recargue con nuevas filas
+    try:
+        WebDriverWait(driver, 10).until(
+            lambda d: d.execute_script("""
+                var tbodies = document.querySelectorAll(
+                    'tbody.ui-datatable-data, tbody'
+                );
+                for (var t = 0; t < tbodies.length; t++) {
+                    if (tbodies[t].querySelectorAll('tr').length > 1)
+                        return true;
+                }
+                return false;
+            """)
+        )
+    except TimeoutException:
+        log(f"  ⚠ Timeout esperando tabla en página {page_num}")
+
+    return True
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -858,6 +1095,11 @@ try:
 except Exception as e:
     log(f"✗ ERROR FATAL: {e}")
     traceback.print_exc()
+    # Screenshot de diagnóstico en error fatal
+    try:
+        _guardar_screenshot_debug(driver, "error_fatal")
+    except Exception:
+        pass
     if resultados:
         guardar_checkpoint(resultados, fondos_procesados)
         log("💾 Checkpoint de emergencia guardado")
