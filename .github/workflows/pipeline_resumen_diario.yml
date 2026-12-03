@@ -108,10 +108,91 @@ jobs:
           retention-days: 30
 
   # =====================================================
-  # JOB 2: CONSOLIDACION - Unir todos los Excel en uno
+  # JOB 2: SCRAPE CARACTERÍSTICAS - Extraer permanencia
+  #         mínima y datos de cada fondo via Selenium
+  #         (corre EN PARALELO con Job 1)
+  # =====================================================
+  scrape-caracteristicas:
+    name: "02 - Scrape Características"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Chrome ya viene preinstalado en ubuntu-latest de GitHub Actions
+      - name: Verificar Chrome
+        run: |
+          echo "=== Chrome ==="
+          google-chrome --version || google-chrome-stable --version || echo "Chrome no encontrado"
+          echo ""
+          echo "=== ChromeDriver ==="
+          chromedriver --version || echo "ChromeDriver no encontrado"
+
+      - name: Instalar dependencias
+        run: |
+          pip install -r requirements.txt
+          pip install selenium webdriver-manager
+
+      - name: Crear directorios
+        run: mkdir -p data/caracteristicas
+
+      # ─── Recuperar checkpoint de ejecución anterior ───
+      - name: Recuperar checkpoint características
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          name: datos-caracteristicas
+          path: ./
+          workflow: pipeline_resumen_diario.yml
+          branch: main
+          workflow_conclusion: ""
+          search_artifacts: true
+          if_no_artifact_found: warn
+        continue-on-error: true
+
+      - name: Verificar checkpoint
+        run: |
+          echo "=== Checkpoint características ==="
+          if [ -f "data/caracteristicas/.checkpoint_caract.json" ]; then
+            echo "Checkpoint encontrado - se continuará desde donde quedó"
+            python3 -c "
+          import json
+          with open('data/caracteristicas/.checkpoint_caract.json') as f:
+              data = json.load(f)
+          n = len(data.get('fondos_procesados', []))
+          print(f'  Fondos procesados previamente: {n}')
+          " 2>/dev/null || echo "  (no se pudo leer)"
+          else
+            echo "Sin checkpoint - scraping completo desde cero"
+          fi
+
+      - name: Ejecutar scraping características
+        run: python Scripts/05_scrape_caracteristicas_fondo.py
+        timeout-minutes: 45
+
+      - name: Subir datos características
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: datos-caracteristicas
+          path: |
+            data/caracteristicas/caracteristicas_fondos.csv
+            data/caracteristicas/.checkpoint_caract.json
+            clasificacion_fondos_plazo.csv
+          include-hidden-files: true
+          retention-days: 30
+
+  # =====================================================
+  # JOB 3: CONSOLIDACION - Unir todos los Excel en uno
   # =====================================================
   consolidar:
-    name: "02 - Consolidar"
+    name: "03 - Consolidar"
     needs: scrape
     if: always() && needs.scrape.result != 'cancelled'
     runs-on: ubuntu-latest
@@ -160,12 +241,13 @@ jobs:
           retention-days: 30
 
   # =====================================================
-  # JOB 3: REPORTE VISUAL - Tabla pivote con formato
+  # JOB 4: REPORTE VISUAL - Tabla pivote con formato
+  #         Espera CONSOLIDACIÓN + CARACTERÍSTICAS
   # =====================================================
   reporte:
-    name: "03 - Reporte Visual"
-    needs: consolidar
-    if: needs.consolidar.result == 'success'
+    name: "04 - Reporte Visual"
+    needs: [consolidar, scrape-caracteristicas]
+    if: always() && needs.consolidar.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -190,6 +272,15 @@ jobs:
           name: datos-consolidado
           path: BDD Final/resumen_diario/
 
+      # ─── Descargar clasificación actualizada del scraping ───
+      - name: Descargar clasificación actualizada
+        uses: actions/download-artifact@v4
+        with:
+          name: datos-caracteristicas
+          path: ./
+        continue-on-error: true
+        # Si scrape-caracteristicas falló, se usa el CSV del repo
+
       - name: Verificar archivos recibidos
         run: |
           echo "=== Consolidado ==="
@@ -197,6 +288,15 @@ jobs:
           echo ""
           echo "=== Catalogo ==="
           find "BDD Final/resumen_diario/" -name "fondos_vigentes.csv" -ls
+          echo ""
+          echo "=== Clasificación fondos ==="
+          if [ -f "clasificacion_fondos_plazo.csv" ]; then
+            REVISAR=$(grep -c "REVISAR" clasificacion_fondos_plazo.csv || echo "0")
+            TOTAL=$(wc -l < clasificacion_fondos_plazo.csv)
+            echo "clasificacion_fondos_plazo.csv: $((TOTAL - 1)) fondos, $REVISAR sin clasificar"
+          else
+            echo "ADVERTENCIA: No se encontró clasificacion_fondos_plazo.csv"
+          fi
 
       - name: Generar reporte visual
         run: python Scripts/04_reporte_visual.py
