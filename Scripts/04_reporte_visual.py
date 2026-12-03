@@ -484,7 +484,11 @@ def leer_hoja_consolidado(ruta: Path, nombre_hoja: str) -> pd.DataFrame | None:
 
     # Filtrar filas de titulo/encabezado repetidos
     filas_antes = len(df)
-    df[col_fecha] = pd.to_datetime(df[col_fecha], errors="coerce", dayfirst=True)
+    # Formato explícito YYYY/MM/DD — NO usar dayfirst=True porque
+    # intercambia día↔mes cuando día ≤ 12 en formato ISO-like.
+    df[col_fecha] = pd.to_datetime(
+        df[col_fecha], format="%Y/%m/%d %H:%M:%S", errors="coerce"
+    )
     df = df.dropna(subset=[col_fecha]).reset_index(drop=True)
     log.info(
         f"Datos validos: {len(df)} filas "
