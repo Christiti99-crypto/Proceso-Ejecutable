@@ -115,7 +115,7 @@ jobs:
   scrape-caracteristicas:
     name: "02 - Scrape Características"
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     steps:
       - name: Checkout repositorio
@@ -165,7 +165,7 @@ jobs:
 
       - name: Ejecutar scraping características
         run: python Scripts/05_scrape_caracteristicas_fondo.py
-        timeout-minutes: 100
+        timeout-minutes: 150
 
       - name: Subir datos características
         if: always()
