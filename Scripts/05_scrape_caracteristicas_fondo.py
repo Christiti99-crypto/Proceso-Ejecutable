@@ -277,6 +277,48 @@ def _extraer_texto_caracteristicas(html: str) -> str:
     return full_text[start:end]
 
 
+def _es_cabecera_seccion(linea: str) -> bool:
+    """Determinar si una línea es una cabecera de sección (no un valor).
+
+    Cabeceras conocidas del portal SCVS:
+      - Montos mínimos
+      - Porcentaje de inversión
+      - Información del rescate
+      - Permanencia mínima
+      - Cargos por rescate anticipado
+      - Tiempo previo para solicitud de rescate
+      - Políticas de endeudamiento
+      - Descripción del proyecto
+      - CARACTERÍSTICAS DEL FONDO
+    """
+    if ":" in linea:
+        return False  # Tiene ':', es un label:valor
+
+    low = linea.lower().strip()
+    # Palabras clave que identifican cabeceras de sección
+    cabeceras = [
+        "montos", "mínimos", "minimos",
+        "porcentaje de inversión", "porcentaje de inversion",
+        "información del rescate", "informacion del rescate",
+        "permanencia", "mínima", "minima",
+        "cargos por rescate", "rescate anticipado",
+        "tiempo previo", "solicitud de rescate",
+        "políticas de endeudamiento", "politicas de endeudamiento",
+        "descripción del proyecto", "descripcion del proyecto",
+        "características del fondo", "caracteristicas del fondo",
+    ]
+    for c in cabeceras:
+        if c in low:
+            return True
+
+    # También considerar líneas con 3+ palabras sin dígitos como cabeceras
+    palabras = low.split()
+    if len(palabras) >= 3 and not re.search(r'\d', low):
+        return True
+
+    return False
+
+
 def parsear_texto_caracteristicas(texto_raw: str) -> dict:
     """Parsear el texto extraído de la sección de características.
 
@@ -284,8 +326,10 @@ def parsear_texto_caracteristicas(texto_raw: str) -> dict:
     "Cantidad" y "Unidad de tiempo" que aparecen tanto bajo
     "Permanencia mínima" como bajo "Tiempo previo para rescate".
 
-    Retorna dict con claves normalizadas; las críticas son:
-        permanencia_cantidad, permanencia_unidad
+    Look-ahead inteligente: si un label tiene valor vacío, toma la
+    siguiente línea SOLO si no es una cabecera de sección.
+
+    Retorna dict con TODOS los campos de la ficha.
     """
     campos = {}
     lineas = [l.strip() for l in texto_raw.split("\n") if l.strip()]
@@ -296,8 +340,13 @@ def parsear_texto_caracteristicas(texto_raw: str) -> dict:
         l = lineas[i]
 
         # Detectar cabecera de sección (línea sin ':')
-        if ":" not in l:
+        if _es_cabecera_seccion(l):
             seccion_actual = l.strip().lower()
+            i += 1
+            continue
+
+        # Si la línea no tiene ':', puede ser un valor suelto → saltar
+        if ":" not in l:
             i += 1
             continue
 
@@ -307,17 +356,41 @@ def parsear_texto_caracteristicas(texto_raw: str) -> dict:
         valor = l[pos_colon + 1:].strip()
 
         # Si valor vacío → tomar la siguiente línea como valor
+        # PERO solo si NO es una cabecera de sección
         if not valor and i + 1 < len(lineas):
             next_l = lineas[i + 1].strip()
-            is_value = ":" not in next_l or bool(re.match(r'^[\d.,\- ]+$', next_l))
-            if is_value:
-                valor = next_l
-                i += 1
+            if not _es_cabecera_seccion(next_l):
+                is_value = (
+                    ":" not in next_l
+                    or bool(re.match(r'^[\d.,\- ]+$', next_l))
+                )
+                if is_value:
+                    valor = next_l
+                    i += 1
 
         label_low = label.lower()
 
-        # --- Mapeo con contexto de sección ---
-        if label_low == "cantidad":
+        # === MAPEO CON CONTEXTO DE SECCIÓN ===
+
+        # --- Montos mínimos ---
+        if label_low in ("valor inicial de la unidad", "valor inicial"):
+            campos["valor_inicial_unidad"] = valor
+
+        elif label_low in ("saldo mínimo", "saldo minimo"):
+            campos["saldo_minimo"] = valor
+
+        elif label_low in ("incremento mínimo", "incremento minimo"):
+            campos["incremento_minimo"] = valor
+
+        # --- Porcentaje de inversión ---
+        elif label_low in ("en el país", "en el pais"):
+            campos["pct_inversion_pais"] = valor
+
+        elif label_low == "en el exterior":
+            campos["pct_inversion_exterior"] = valor
+
+        # --- Permanencia mínima / Tiempo previo (Cantidad y Unidad) ---
+        elif label_low == "cantidad":
             if "permanencia" in seccion_actual:
                 campos["permanencia_cantidad"] = valor
             elif "tiempo previo" in seccion_actual or "solicitud" in seccion_actual:
@@ -333,39 +406,94 @@ def parsear_texto_caracteristicas(texto_raw: str) -> dict:
             else:
                 campos.setdefault("unidad_otra", valor)
 
-        elif label_low in ("valor inicial de la unidad", "valor inicial"):
-            campos["valor_inicial_unidad"] = valor
-
-        elif label_low in ("saldo mínimo", "saldo minimo"):
-            campos["saldo_minimo"] = valor
-
-        elif label_low in ("incremento mínimo", "incremento minimo"):
-            campos["incremento_minimo"] = valor
-
-        elif label_low in ("en el país", "en el pais"):
-            campos["pct_inversion_pais"] = valor
-
-        elif label_low == "en el exterior":
-            campos["pct_inversion_exterior"] = valor
-
+        # --- Cargos por rescate anticipado ---
         elif label_low == "porcentaje" and "rescate" in seccion_actual:
             campos["rescate_porcentaje"] = valor
 
         elif label_low == "monto" and "rescate" in seccion_actual:
             campos["rescate_monto"] = valor
 
+        # --- Políticas de endeudamiento ---
+        elif label_low == "porcentaje" and "endeudamiento" in seccion_actual:
+            campos["endeudamiento_porcentaje"] = valor
+
+        elif label_low == "plazo" and "endeudamiento" in seccion_actual:
+            campos["endeudamiento_plazo"] = valor
+
+        # --- Descripción del proyecto ---
+        elif label_low in ("descripción", "descripcion") and "proyecto" in seccion_actual:
+            campos["proyecto_descripcion"] = valor
+
+        elif label_low == "valor total" and "proyecto" in seccion_actual:
+            campos["proyecto_valor_total"] = valor
+
+        elif label_low in ("monto mínimo de colocación", "monto minimo de colocacion"):
+            campos["proyecto_monto_min_colocacion"] = valor
+
+        elif label_low in ("plazo de colocación", "plazo de colocacion"):
+            campos["proyecto_plazo_colocacion"] = valor
+
+        # --- Porcentaje / Monto genéricos (fallback) ---
         elif label_low == "porcentaje":
             campos.setdefault("porcentaje_otro", valor)
 
         elif label_low == "monto":
             campos.setdefault("monto_otro", valor)
 
+        elif label_low == "plazo":
+            campos.setdefault("plazo_otro", valor)
+
+        # --- Cualquier otro campo ---
         else:
             key = re.sub(r'[^a-z0-9]+', '_', label_low).strip('_')
             if key:
                 campos.setdefault(key, valor)
 
         i += 1
+
+    # === FALLBACK REGEX para campos críticos ===
+    # Si el parser de líneas no encontró permanencia, intentar con regex
+    # directamente sobre el texto crudo
+    if "permanencia_cantidad" not in campos or "permanencia_unidad" not in campos:
+        # Buscar: Permanencia mínima ... Cantidad: X ... Unidad de tiempo: Y
+        m = re.search(
+            r'[Pp]ermanencia\s+m[ií]nima'
+            r'.*?[Cc]antidad:\s*(\d+)'
+            r'.*?[Uu]nidad\s+de\s+tiempo:\s*(\w+)',
+            texto_raw, re.DOTALL
+        )
+        if m:
+            campos.setdefault("permanencia_cantidad", m.group(1))
+            campos.setdefault("permanencia_unidad", m.group(2))
+
+    if "tiempo_previo_cantidad" not in campos or "tiempo_previo_unidad" not in campos:
+        m = re.search(
+            r'[Tt]iempo\s+previo'
+            r'.*?[Cc]antidad:\s*(\d+)'
+            r'.*?[Uu]nidad\s+de\s+tiempo:\s*(\w+)',
+            texto_raw, re.DOTALL
+        )
+        if m:
+            campos.setdefault("tiempo_previo_cantidad", m.group(1))
+            campos.setdefault("tiempo_previo_unidad", m.group(2))
+
+    # Montos — fallback regex
+    for campo, patron in [
+        ("valor_inicial_unidad",
+         r'[Vv]alor\s+inicial\s+de\s+la\s+unidad:\s*([\d.,]+)'),
+        ("saldo_minimo",
+         r'[Ss]aldo\s+m[ií]nimo:\s*([\d.,]+)'),
+        ("incremento_minimo",
+         r'[Ii]ncremento\s+m[ií]nimo:\s*([\d.,]+)'),
+        ("pct_inversion_pais",
+         r'[Ee]n\s+el\s+pa[ií]s:\s*([\d.,]+)'),
+        ("pct_inversion_exterior",
+         r'[Ee]n\s+el\s+exterior:\s*([\d.,]+)'),
+    ]:
+        if campo not in campos:
+            m = re.search(patron, texto_raw)
+            if m:
+                campos[campo] = m.group(1)
 
     return campos
 
@@ -715,11 +843,26 @@ def scrape_caract_fondo(session, url_listado: str, vs_listado: str,
         return {"status": "sin_caracteristicas", "vs_listado": vs_listado}
 
     # 4) Parsear campos
+    # Log del texto crudo (primeras 300 chars) para debug
+    log.info(f"Texto crudo ({len(texto)} chars): {texto[:300]}...")
     campos = parsear_texto_caracteristicas(texto)
     campos["ruc"] = ruc
     campos["nombre"] = fondo.get("nombre", "")
     campos["administradora"] = fondo.get("administradora", "")
     campos["tipo_fondo_detectado"] = _detectar_tipo_fondo(html_detalle)
+
+    # Log de campos parseados para debug
+    campos_clave = {
+        k: v for k, v in campos.items()
+        if k in ("valor_inicial_unidad", "saldo_minimo", "incremento_minimo",
+                 "pct_inversion_pais", "pct_inversion_exterior",
+                 "permanencia_cantidad", "permanencia_unidad",
+                 "rescate_porcentaje", "rescate_monto",
+                 "tiempo_previo_cantidad", "tiempo_previo_unidad",
+                 "endeudamiento_porcentaje")
+        and v
+    }
+    log.info(f"Campos parseados: {campos_clave}")
 
     # 5) Clasificar por permanencia
     perm_c = campos.get("permanencia_cantidad")
@@ -903,11 +1046,22 @@ def scrape_caracteristicas() -> list:
 
 _COLS_CSV = [
     "ruc", "nombre", "administradora", "tipo_fondo_detectado",
+    # Montos mínimos
     "valor_inicial_unidad", "saldo_minimo", "incremento_minimo",
+    # Porcentaje de inversión
     "pct_inversion_pais", "pct_inversion_exterior",
+    # Permanencia mínima
     "permanencia_cantidad", "permanencia_unidad", "permanencia_dias",
+    # Cargos por rescate anticipado
     "rescate_porcentaje", "rescate_monto",
+    # Tiempo previo para solicitud de rescate
     "tiempo_previo_cantidad", "tiempo_previo_unidad",
+    # Políticas de endeudamiento
+    "endeudamiento_porcentaje", "endeudamiento_plazo",
+    # Descripción del proyecto
+    "proyecto_descripcion", "proyecto_valor_total",
+    "proyecto_monto_min_colocacion", "proyecto_plazo_colocacion",
+    # Clasificación
     "categoria_plazo",
 ]
 
