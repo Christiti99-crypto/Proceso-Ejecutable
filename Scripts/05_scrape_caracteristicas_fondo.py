@@ -211,6 +211,29 @@ def limpiar_numero_ec(x):
         return None
 
 
+_INPUTS_SIN_VALOR = {"hidden", "submit", "button", "image", "reset",
+                     "checkbox", "radio", "file", "password"}
+
+
+def _soup_con_valores(html: str) -> BeautifulSoup:
+    """Parsear el HTML reemplazando cada <input> por su atributo value.
+
+    El portal SCVS muestra los datos de la ficha (Cantidad, Unidad de
+    tiempo, Saldo mínimo, ...) dentro de <input readonly value="...">.
+    get_text() ignora los atributos, así que sin este paso solo se verían
+    las etiquetas y los campos saldrían vacíos.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style"]):
+        tag.decompose()
+    for inp in soup.find_all("input"):
+        if (inp.get("type") or "text").lower() in _INPUTS_SIN_VALOR:
+            inp.decompose()
+        else:
+            inp.replace_with((inp.get("value") or "").strip())
+    return soup
+
+
 def _extraer_texto_caracteristicas(html: str) -> str:
     """Localizar y extraer el texto de la sección de características
     dentro del HTML de la página de detalle del fondo.
@@ -219,9 +242,7 @@ def _extraer_texto_caracteristicas(html: str) -> str:
                   Permanencia + Cantidad + Unidad de tiempo.
     Estrategia 2: recortar el texto completo entre marcadores conocidos.
     """
-    soup = BeautifulSoup(html, "html.parser")
-    for tag in soup(["script", "style"]):
-        tag.decompose()
+    soup = _soup_con_valores(html)
 
     full_text = soup.get_text("\n", strip=True)
 
@@ -231,12 +252,17 @@ def _extraer_texto_caracteristicas(html: str) -> str:
     if not (has_perm and has_cant):
         return ""
 
-    # Estrategia 1: contenedor HTML más pequeño
+    # Estrategia 1: contenedor HTML más pequeño que tenga TODAS las
+    # secciones presentes en la página (Montos mínimos y Porcentaje de
+    # inversión van en otro panel del acordeón que Permanencia).
+    requeridos = ["Permanencia", "Cantidad", "Unidad de tiempo"]
+    for extra in ("Saldo m", "Valor inicial", "En el exterior"):
+        if extra in full_text:
+            requeridos.append(extra)
     best = None
     for el in soup.find_all(["div", "fieldset", "table", "section"]):
         t = el.get_text("\n", strip=True)
-        if ("Permanencia" in t and "Cantidad" in t
-                and "Unidad de tiempo" in t and len(t) < 5000):
+        if all(r in t for r in requeridos) and len(t) < 5000:
             if best is None or len(t) < len(best):
                 best = t
     if best and len(best) > 50:
@@ -293,6 +319,8 @@ def _es_cabecera_seccion(linea: str) -> bool:
     """
     if ":" in linea:
         return False  # Tiene ':', es un label:valor
+    if len(linea) > 80:
+        return False  # Texto largo (p.ej. descripción del proyecto): es un valor
 
     low = linea.lower().strip()
     # Palabras clave que identifican cabeceras de sección
@@ -500,7 +528,7 @@ def parsear_texto_caracteristicas(texto_raw: str) -> dict:
 
 def _detectar_tipo_fondo(html: str) -> str:
     """Detectar tipo de fondo (Colectivo / Cotizado / Administrado)."""
-    soup = BeautifulSoup(html, "html.parser")
+    soup = _soup_con_valores(html)
     text = soup.get_text(" ", strip=True).upper()
 
     for pattern, tipo in [
