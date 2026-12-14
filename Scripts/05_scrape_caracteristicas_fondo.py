@@ -23,7 +23,10 @@
 #      g. Clasificar por permanencia → categoría de plazo
 #
 # SALIDA:
-#   data/caracteristicas/caracteristicas_fondos.csv  → datos completos
+#   data/caracteristicas/caracteristicas_fondos.csv   → datos (pipeline)
+#   data/caracteristicas/caracteristicas_fondos.xlsx  → reporte Excel
+#       → Pestaña "RESUMEN" con estadísticas generales
+#       → Una pestaña por administradora con sus fondos
 #   clasificacion_fondos_plazo.csv                    → actualizado
 #
 # ROBUSTEZ:
@@ -33,7 +36,7 @@
 #     indica que el listado no cargó bien → parar
 #
 # REQUISITOS:
-#   pip install requests beautifulsoup4 pandas
+#   pip install requests beautifulsoup4 pandas openpyxl
 #
 # USO:
 #   python Scripts/05_scrape_caracteristicas_fondo.py
@@ -80,6 +83,7 @@ ESTADO_OBJETIVO = "VIGENTE"
 
 DIR_CARACT = Path("data/caracteristicas")
 FILE_OUTPUT = DIR_CARACT / "caracteristicas_fondos.csv"
+FILE_OUTPUT_XLSX = DIR_CARACT / "caracteristicas_fondos.xlsx"
 FILE_CLASIF = Path("clasificacion_fondos_plazo.csv")
 
 DIR_CARACT.mkdir(parents=True, exist_ok=True)
@@ -483,7 +487,6 @@ def parsear_texto_caracteristicas(texto_raw: str) -> dict:
     # Si el parser de líneas no encontró permanencia, intentar con regex
     # directamente sobre el texto crudo
     if "permanencia_cantidad" not in campos or "permanencia_unidad" not in campos:
-        # Buscar: Permanencia mínima ... Cantidad: X ... Unidad de tiempo: Y
         m = re.search(
             r'[Pp]ermanencia\s+m[ií]nima'
             r'.*?[Cc]antidad:\s*(\d+)'
@@ -616,7 +619,6 @@ def _buscar_caract_en_xml(xml: str, label: str) -> str:
 
     Returns: texto de características o ''.
     """
-    # Buscar en cada update CDATA
     updates = re.findall(
         r'<update\s+id="([^"]+)">\s*<!\[CDATA\[(.*?)\]\]>',
         xml, re.DOTALL
@@ -630,7 +632,6 @@ def _buscar_caract_en_xml(xml: str, label: str) -> str:
             return texto
         log.info(f"  [{label}] Update '{uid}': {len(content)} chars (sin caract.)")
 
-    # Intentar en el XML completo como texto plano
     texto = _extraer_texto_caracteristicas(xml)
     if texto:
         log.info(f"  [{label}] Características en XML directo")
@@ -653,7 +654,6 @@ def _intentar_menu_ficha(session, html_detalle: str, url_detalle: str) -> str:
     """
     soup = BeautifulSoup(html_detalle, "html.parser")
 
-    # --- Buscar link de menú: "Ficha", "Características" ---
     ficha_id = None
     for a in soup.find_all("a"):
         t = (a.get_text() or "").strip().lower()
@@ -666,8 +666,6 @@ def _intentar_menu_ficha(session, html_detalle: str, url_detalle: str) -> str:
         log.info("No se encontró menú 'Ficha de Registro' en el HTML.")
         return ""
 
-    # --- Derivar el form name del ID del link ---
-    # Ejemplo: frmMenuMovil:menuCaracteristicasFondo → form = frmMenuMovil
     if ":" in ficha_id:
         form_name = ficha_id.rsplit(":", 1)[0]
     else:
@@ -683,22 +681,17 @@ def _intentar_menu_ficha(session, html_detalle: str, url_detalle: str) -> str:
     url_post = extraer_form_action(html_detalle, form_name) or url_detalle
     log.info(f"  URL POST: {url_post[:80]}...")
 
-    # ================================================================
-    # PASO 1: Click menú (probablemente dispara CAPTCHA)
-    # ================================================================
+    # PASO 1: Click menú
     log.info("PASO 1: Click menú...")
     xml, args, vs = _click_menu_ajax(session, url_post, ficha_id, form_name, vs)
     _guardar_debug("ficha_paso1_menu.xml", xml[:80_000])
     log.info(f"  Respuesta: {len(xml)} chars | args keys: {list(args.keys())[:8]}")
 
-    # Verificar si ya tenemos contenido (caso sin CAPTCHA)
     texto = _buscar_caract_en_xml(xml, "paso1")
     if texto:
         return texto
 
-    # ================================================================
     # PASO 2: Resolver CAPTCHA si lo pide
-    # ================================================================
     captcha_resuelto = False
     if _requiere_captcha(args, xml):
         log.info("PASO 2: CAPTCHA detectado — resolviendo ALTCHA...")
@@ -728,12 +721,10 @@ def _intentar_menu_ficha(session, html_detalle: str, url_detalle: str) -> str:
         _guardar_debug("ficha_paso2_captcha.xml", xml[:80_000])
         log.info(f"  CAPTCHA OK. Respuesta: {len(xml)} chars | args: {list(args.keys())[:8]}")
 
-        # Verificar si el CAPTCHA trajo el contenido
         texto = _buscar_caract_en_xml(xml, "paso2")
         if texto:
             return texto
 
-        # Verificar si hay redirect (parametro)
         if args.get("parametro"):
             log.info(f"  Redirect tras CAPTCHA: p={args['parametro'][:50]}...")
             url_ficha = f"{INFO_URL}?p={args['parametro']}"
@@ -749,11 +740,7 @@ def _intentar_menu_ficha(session, html_detalle: str, url_detalle: str) -> str:
     else:
         log.info("  Sin CAPTCHA.")
 
-    # ================================================================
     # PASO 3: RE-CLICK menú después del CAPTCHA
-    # En PrimeFaces, resolver el CAPTCHA solo "desbloquea" la página.
-    # Hay que re-clickear el menú para que cargue el contenido.
-    # ================================================================
     if captcha_resuelto:
         log.info("PASO 3: Re-click menú post-CAPTCHA...")
         esperar(1, 0.5)
@@ -761,7 +748,6 @@ def _intentar_menu_ficha(session, html_detalle: str, url_detalle: str) -> str:
         _guardar_debug("ficha_paso3_reclick.xml", xml[:80_000])
         log.info(f"  Respuesta: {len(xml)} chars | args: {list(args.keys())[:8]}")
 
-        # Si pide CAPTCHA de nuevo, resolver y reintentar una vez más
         if _requiere_captcha(args, xml):
             log.info("  CAPTCHA de nuevo en re-click. Resolviendo...")
             solucion = resolver_altcha(session)
@@ -788,7 +774,6 @@ def _intentar_menu_ficha(session, html_detalle: str, url_detalle: str) -> str:
         if texto:
             return texto
 
-        # Redirect en paso 3
         if args.get("parametro"):
             log.info(f"  Redirect paso 3: p={args['parametro'][:50]}...")
             url_ficha = f"{INFO_URL}?p={args['parametro']}"
@@ -802,11 +787,7 @@ def _intentar_menu_ficha(session, html_detalle: str, url_detalle: str) -> str:
                 log.info("  Características encontradas tras redirect paso 3")
                 return texto
 
-    # ================================================================
-    # PASO 4 (último recurso): Recargar la URL de detalle completa
-    # Quizás la sesión ya tiene el contexto correcto y la recarga
-    # muestra las características
-    # ================================================================
+    # PASO 4: Recargar la URL de detalle completa
     log.info("PASO 4: Recargando URL de detalle...")
     html_recarga = request_con_reintentos(session, "GET", url_detalle).text
     _guardar_debug("ficha_paso4_recarga.html", html_recarga[:80_000])
@@ -853,14 +834,12 @@ def scrape_caract_fondo(session, url_listado: str, vs_listado: str,
     html_detalle = request_con_reintentos(session, "GET", url_detalle).text
     esperar(PAUSA_ENTRE_PASOS["base"], PAUSA_ENTRE_PASOS["jitter"])
 
-    # Guardar HTML inicial para debug (solo los primeros fondos)
     _guardar_debug(f"detalle_inicial_{ruc}.html", html_detalle[:80_000])
 
     # 3) Extraer texto de características
     texto = _extraer_texto_caracteristicas(html_detalle)
 
     if not texto:
-        # Fallback: clickear menú "Ficha de Registro" por AJAX
         log.info("Características no visibles en HTML inicial. Buscando menú Ficha...")
         texto = _intentar_menu_ficha(session, html_detalle, url_detalle)
         esperar(PAUSA_ENTRE_PASOS["base"], PAUSA_ENTRE_PASOS["jitter"])
@@ -871,7 +850,6 @@ def scrape_caract_fondo(session, url_listado: str, vs_listado: str,
         return {"status": "sin_caracteristicas", "vs_listado": vs_listado}
 
     # 4) Parsear campos
-    # Log del texto crudo (primeras 300 chars) para debug
     log.info(f"Texto crudo ({len(texto)} chars): {texto[:300]}...")
     campos = parsear_texto_caracteristicas(texto)
     campos["ruc"] = ruc
@@ -879,7 +857,6 @@ def scrape_caract_fondo(session, url_listado: str, vs_listado: str,
     campos["administradora"] = fondo.get("administradora", "")
     campos["tipo_fondo_detectado"] = _detectar_tipo_fondo(html_detalle)
 
-    # Log de campos parseados para debug
     campos_clave = {
         k: v for k, v in campos.items()
         if k in ("valor_inicial_unidad", "saldo_minimo", "incremento_minimo",
@@ -945,9 +922,7 @@ def scrape_caracteristicas() -> list:
         ruc   = fondo["ruc"]
         nombre = fondo.get("nombre", "")
 
-        # Refrescar el listado antes de cada fondo (salvo el primero)
         if n > 1:
-            # Descanso largo periódico
             if (n - 1) % DESCANSO_CADA_N_FONDOS == 0:
                 log.info(f"Descanso tras {n - 1} fondos...")
                 esperar(PAUSA_DESCANSO["base"], PAUSA_DESCANSO["jitter"])
@@ -1060,9 +1035,13 @@ def scrape_caracteristicas() -> list:
     else:
         log.info("Todos los fondos VIGENTES procesados.")
 
-    # === Guardar CSV de características ===
+    # === Guardar resultados ===
     if resultados:
         _guardar_csv(resultados)
+        try:
+            _guardar_xlsx(resultados)
+        except Exception as e:
+            log.error(f"Error generando Excel: {e}")
         _actualizar_clasificacion(resultados)
 
     return resultados
@@ -1094,6 +1073,44 @@ _COLS_CSV = [
 ]
 
 
+# ── Nombres de columnas legibles para el reporte Excel ───────────────────
+_HEADER_EXCEL = {
+    "ruc":                          "RUC",
+    "nombre":                       "Nombre del Fondo",
+    "tipo_fondo_detectado":         "Tipo de Fondo",
+    "valor_inicial_unidad":         "Valor Inicial Unidad ($)",
+    "saldo_minimo":                 "Saldo Mínimo ($)",
+    "incremento_minimo":            "Incremento Mínimo ($)",
+    "pct_inversion_pais":           "Inversión País (%)",
+    "pct_inversion_exterior":       "Inversión Exterior (%)",
+    "permanencia_cantidad":         "Permanencia Mín. (Cant.)",
+    "permanencia_unidad":           "Permanencia Mín. (Unidad)",
+    "permanencia_dias":             "Permanencia (Días)",
+    "rescate_porcentaje":           "Cargo Rescate (%)",
+    "rescate_monto":                "Cargo Rescate (Monto)",
+    "tiempo_previo_cantidad":       "Tiempo Previo Rescate (Cant.)",
+    "tiempo_previo_unidad":         "Tiempo Previo Rescate (Unidad)",
+    "endeudamiento_porcentaje":     "Endeudamiento (%)",
+    "endeudamiento_plazo":          "Endeudamiento (Plazo)",
+    "proyecto_descripcion":         "Descripción Proyecto",
+    "proyecto_valor_total":         "Valor Total Proyecto ($)",
+    "proyecto_monto_min_colocacion": "Monto Mín. Colocación ($)",
+    "proyecto_plazo_colocacion":    "Plazo Colocación",
+    "categoria_plazo":              "Categoría de Plazo",
+}
+
+
+def _limpiar_nombre_hoja(nombre: str) -> str:
+    """Limpiar nombre para usar como pestaña de Excel (max 31 chars).
+
+    Excel no permite: \\ / ? * [ ] :
+    """
+    for ch in ('\\', '/', '?', '*', '[', ']', ':'):
+        nombre = nombre.replace(ch, ' ')
+    nombre = ' '.join(nombre.split())          # colapsar espacios
+    return nombre[:31].strip() or "HOJA"
+
+
 def _guardar_csv(resultados: list):
     """Guardar todos los resultados en el CSV de características."""
     all_keys = set()
@@ -1110,6 +1127,196 @@ def _guardar_csv(resultados: list):
             writer.writerow(r)
 
     log.info(f"CSV guardado: {FILE_OUTPUT} ({len(resultados)} fondos)")
+
+
+def _guardar_xlsx(resultados: list):
+    """Generar reporte Excel con una pestaña por administradora.
+
+    Estructura del archivo:
+      • Pestaña "RESUMEN" — estadísticas generales y distribución
+      • Una pestaña por administradora — fondos con sus características
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+
+    # ── Estilos ──────────────────────────────────────────────────────
+    hdr_font  = Font(bold=True, color="FFFFFF", size=10, name="Calibri")
+    hdr_fill  = PatternFill("solid", fgColor="2F5496")
+    hdr_align = Alignment(horizontal="center", vertical="center",
+                          wrap_text=True)
+    borde = Border(
+        left=Side("thin"), right=Side("thin"),
+        top=Side("thin"), bottom=Side("thin"),
+    )
+    alt_fill       = PatternFill("solid", fgColor="D6E4F0")
+    titulo_font    = Font(bold=True, size=14, name="Calibri", color="2F5496")
+    subtitulo_font = Font(bold=True, size=11, name="Calibri", color="2F5496")
+    num_font       = Font(size=10, name="Calibri")
+
+    # ── Columnas para hojas de administradora (sin "administradora") ─
+    cols = [c for c in _COLS_CSV if c != "administradora"]
+
+    # ── Agrupar por administradora ───────────────────────────────────
+    por_admin = {}
+    for r in resultados:
+        admin = (r.get("administradora") or "SIN ADMINISTRADORA").strip()
+        por_admin.setdefault(admin, []).append(r)
+
+    # ==================================================================
+    # HOJA  "RESUMEN"
+    # ==================================================================
+    ws = wb.active
+    ws.title = "RESUMEN"
+    ws.sheet_properties.tabColor = "2F5496"
+
+    # Título
+    ws.merge_cells("A1:H1")
+    c = ws["A1"]
+    c.value = "REPORTE DE CARACTERÍSTICAS DE FONDOS DE INVERSIÓN — SCVS"
+    c.font = titulo_font
+
+    ws["A2"] = "Superintendencia de Compañías, Valores y Seguros del Ecuador"
+    ws["A2"].font = Font(italic=True, size=10, color="666666")
+    ws["A3"] = f"Fecha de extracción: {datetime.now().strftime('%Y-%m-%d %H:%M')}"
+    ws["A4"] = f"Total fondos procesados: {len(resultados)}"
+    ws["A4"].font = Font(bold=True, size=11)
+
+    # Tabla: distribución por administradora
+    row = 6
+    ws.cell(row=row, column=1,
+            value="DISTRIBUCIÓN POR ADMINISTRADORA").font = subtitulo_font
+    row += 1
+
+    res_headers = [
+        "Administradora", "Fondos",
+        "<30d", "30-90", "90-180", "180-361", ">361d",
+        "Colect.", "Cotiz.", "Revisar",
+    ]
+    for ci, h in enumerate(res_headers, 1):
+        c = ws.cell(row=row, column=ci, value=h)
+        c.font = hdr_font
+        c.fill = hdr_fill
+        c.alignment = hdr_align
+        c.border = borde
+
+    _CATS_ORDEN = [
+        "<30_DIAS", "30_90", "90_180", "180_361", ">361_DIAS",
+        "FONDO_COLECTIVO", "FONDO_COTIZADO", "REVISAR",
+    ]
+
+    total_por_cat = {cat: 0 for cat in _CATS_ORDEN}
+
+    for admin_name in sorted(por_admin.keys()):
+        row += 1
+        fondos_admin = por_admin[admin_name]
+        cats = {}
+        for f in fondos_admin:
+            cat = f.get("categoria_plazo", "REVISAR")
+            cats[cat] = cats.get(cat, 0) + 1
+
+        ws.cell(row=row, column=1, value=admin_name).border = borde
+        c2 = ws.cell(row=row, column=2, value=len(fondos_admin))
+        c2.border = borde
+        c2.alignment = Alignment(horizontal="center")
+
+        for ci, cat_key in enumerate(_CATS_ORDEN, 3):
+            cnt = cats.get(cat_key, 0)
+            total_por_cat[cat_key] = total_por_cat.get(cat_key, 0) + cnt
+            c = ws.cell(row=row, column=ci, value=cnt if cnt else "")
+            c.border = borde
+            c.alignment = Alignment(horizontal="center")
+            if row % 2 == 0:
+                c.fill = alt_fill
+                ws.cell(row=row, column=1).fill = alt_fill
+                c2.fill = alt_fill
+
+    # Fila de totales
+    row += 1
+    ws.cell(row=row, column=1, value="TOTAL").font = Font(bold=True)
+    ws.cell(row=row, column=1).border = borde
+    ws.cell(row=row, column=2, value=len(resultados)).font = Font(bold=True)
+    ws.cell(row=row, column=2).border = borde
+    ws.cell(row=row, column=2).alignment = Alignment(horizontal="center")
+    for ci, cat_key in enumerate(_CATS_ORDEN, 3):
+        c = ws.cell(row=row, column=ci, value=total_por_cat.get(cat_key, 0))
+        c.font = Font(bold=True)
+        c.border = borde
+        c.alignment = Alignment(horizontal="center")
+
+    # Anchos de columnas del resumen
+    ws.column_dimensions["A"].width = 42
+    ws.column_dimensions["B"].width = 10
+    for ci in range(3, 11):
+        ws.column_dimensions[get_column_letter(ci)].width = 10
+
+    # ==================================================================
+    # HOJAS POR ADMINISTRADORA
+    # ==================================================================
+    for admin_name in sorted(por_admin.keys()):
+        fondos_admin = por_admin[admin_name]
+        sheet_name = _limpiar_nombre_hoja(admin_name)
+
+        # Evitar nombres duplicados (Excel no permite)
+        existing = [ws_check.title for ws_check in wb.worksheets]
+        if sheet_name in existing:
+            sheet_name = sheet_name[:28] + "_2"
+
+        ws_admin = wb.create_sheet(title=sheet_name)
+
+        # ── Headers ──
+        for ci, col_key in enumerate(cols, 1):
+            c = ws_admin.cell(row=1, column=ci)
+            c.value = _HEADER_EXCEL.get(col_key, col_key)
+            c.font = hdr_font
+            c.fill = hdr_fill
+            c.alignment = hdr_align
+            c.border = borde
+
+        # ── Datos ──
+        for ri, fondo in enumerate(fondos_admin, 2):
+            for ci, col_key in enumerate(cols, 1):
+                val = fondo.get(col_key, "")
+                c = ws_admin.cell(row=ri, column=ci)
+                c.value = val
+                c.border = borde
+                c.font = num_font
+                # Filas alternadas
+                if ri % 2 == 0:
+                    c.fill = alt_fill
+
+        # ── Autoajustar anchos ──
+        for ci, col_key in enumerate(cols, 1):
+            header_len = len(_HEADER_EXCEL.get(col_key, col_key))
+            max_len = header_len
+            for row_cells in ws_admin.iter_rows(
+                min_row=2, max_row=ws_admin.max_row,
+                min_col=ci, max_col=ci
+            ):
+                for cell in row_cells:
+                    if cell.value:
+                        max_len = max(max_len, min(len(str(cell.value)), 50))
+            ws_admin.column_dimensions[get_column_letter(ci)].width = \
+                min(max_len + 3, 45)
+
+        # ── Congelar fila de headers ──
+        ws_admin.freeze_panes = "A2"
+
+        # ── Autofiltro ──
+        last_col = get_column_letter(len(cols))
+        last_row = len(fondos_admin) + 1
+        ws_admin.auto_filter.ref = f"A1:{last_col}{last_row}"
+
+    # ==================================================================
+    # GUARDAR
+    # ==================================================================
+    wb.save(FILE_OUTPUT_XLSX)
+    log.info(
+        f"Excel guardado: {FILE_OUTPUT_XLSX} "
+        f"({len(resultados)} fondos, {len(por_admin)} pestañas)"
+    )
 
 
 def _actualizar_clasificacion(resultados: list):
