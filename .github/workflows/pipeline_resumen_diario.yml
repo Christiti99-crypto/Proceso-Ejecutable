@@ -127,7 +127,9 @@ jobs:
           python-version: "3.12"
 
       - name: Instalar dependencias
-        run: pip install -r requirements.txt
+        run: |
+          pip install -r requirements.txt
+          pip install openpyxl
 
       - name: Crear directorios
         run: mkdir -p data/caracteristicas "BDD Final/debug"
@@ -174,6 +176,7 @@ jobs:
           name: datos-caracteristicas
           path: |
             data/caracteristicas/caracteristicas_fondos.csv
+            data/caracteristicas/caracteristicas_fondos.xlsx
             data/caracteristicas/.checkpoint_caract.json
             clasificacion_fondos_plazo.csv
           include-hidden-files: true
