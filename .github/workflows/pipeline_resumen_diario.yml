@@ -134,36 +134,13 @@ jobs:
       - name: Crear directorios
         run: mkdir -p data/caracteristicas "BDD Final/debug"
 
-      # ─── Recuperar checkpoint de ejecución anterior ───
-      - name: Recuperar checkpoint características
-        uses: dawidd6/action-download-artifact@v6
-        with:
-          name: datos-caracteristicas
-          path: ./
-          workflow: pipeline_resumen_diario.yml
-          branch: main
-          workflow_conclusion: ""
-          search_artifacts: true
-          if_no_artifact_found: warn
-        continue-on-error: true
-
-      - name: Verificar checkpoint
+      # ─── Siempre scraping completo desde cero ───
+      # No se recupera checkpoint: se re-scrapean los 93 fondos
+      # cada ejecución para tener datos frescos del portal.
+      - name: Limpiar checkpoint anterior (scraping desde cero)
         run: |
-          echo "=== Checkpoint características ==="
-          if [ -f "data/caracteristicas/.checkpoint_caract.json" ]; then
-            echo "Checkpoint encontrado - se continuará desde donde quedó"
-            python3 -c "
-          import json
-          with open('data/caracteristicas/.checkpoint_caract.json') as f:
-              data = json.load(f)
-          n = len(data.get('procesados', []))
-          r = len(data.get('resultados', []))
-          print(f'  Fondos procesados previamente: {n}')
-          print(f'  Resultados guardados: {r}')
-          " 2>/dev/null || echo "  (no se pudo leer)"
-          else
-            echo "Sin checkpoint - scraping completo desde cero"
-          fi
+          rm -f data/caracteristicas/.checkpoint_caract.json
+          echo "Checkpoint eliminado - scraping completo desde cero"
 
       - name: Ejecutar scraping características
         run: python Scripts/05_scrape_caracteristicas_fondo.py
