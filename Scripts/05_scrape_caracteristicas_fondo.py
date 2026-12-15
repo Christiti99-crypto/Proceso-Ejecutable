@@ -168,22 +168,39 @@ def permanencia_a_dias(cantidad, unidad: str):
     return cantidad * factor
 
 
-def clasificar_permanencia(cantidad, unidad: str, tipo_fondo: str = "") -> str:
+def clasificar_permanencia(cantidad, unidad: str, tipo_fondo: str = "",
+                           nombre_fondo: str = "") -> str:
     """Clasifica un fondo según su permanencia mínima.
+
+    Jerarquía de clasificación:
+      1. tipo_fondo_detectado contiene COLECTIVO/COTIZADO
+      2. Nombre del fondo contiene COLECTIVO/COTIZADO
+      3. Permanencia numérica (días) → rangos
+      4. Si permanencia=0/INDEFINIDO (no calculable) → >361_DIAS
 
     Retorna uno de:
         <30_DIAS, 30_90, 90_180, 180_361, >361_DIAS,
-        FONDO_COLECTIVO, FONDO_COTIZADO, REVISAR
+        FONDO_COLECTIVO, FONDO_COTIZADO
     """
+    # --- Paso 1: Clasificar por tipo_fondo_detectado ---
     tipo_up = (tipo_fondo or "").upper().strip()
     if "COLECTIVO" in tipo_up:
         return "FONDO_COLECTIVO"
     if "COTIZADO" in tipo_up:
         return "FONDO_COTIZADO"
 
+    # --- Paso 2: Clasificar por nombre del fondo ---
+    nombre_up = (nombre_fondo or "").upper().strip()
+    if "COLECTIVO" in nombre_up:
+        return "FONDO_COLECTIVO"
+    if "COTIZADO" in nombre_up:
+        return "FONDO_COTIZADO"
+
+    # --- Paso 3: Clasificar por permanencia numérica ---
     dias = permanencia_a_dias(cantidad, unidad)
-    if dias is None:
-        return "REVISAR"
+    if dias is None or dias == 0:
+        # Permanencia no informada o INDEFINIDO → se asume largo plazo
+        return ">361_DIAS"
 
     if dias < 30:
         return "<30_DIAS"
@@ -873,9 +890,12 @@ def scrape_caract_fondo(session, url_listado: str, vs_listado: str,
     perm_c = campos.get("permanencia_cantidad")
     perm_u = campos.get("permanencia_unidad", "")
     tipo = campos.get("tipo_fondo_detectado", "")
+    nombre = campos.get("nombre", "")
     dias = permanencia_a_dias(perm_c, perm_u)
     campos["permanencia_dias"] = dias
-    campos["categoria_plazo"] = clasificar_permanencia(perm_c, perm_u, tipo)
+    campos["categoria_plazo"] = clasificar_permanencia(
+        perm_c, perm_u, tipo, nombre_fondo=nombre
+    )
 
     return {"status": "ok", "campos": campos, "vs_listado": vs_listado}
 
@@ -966,46 +986,175 @@ def scrape_caracteristicas() -> list:
         separador(f"FONDO {n}/{len(pendientes)} | RUC {ruc}")
         log.info(nombre)
 
-        try:
-            res = scrape_caract_fondo(session, url_listado, vs_listado, fondo)
-        except IPBlockedError:
-            ip_bloqueada = True
-            log.error("IP BLOQUEADA. Deteniendo sesión.")
-            break
-        except Exception as e:
-            log.error(f"Error inesperado: {e}")
-            fallidos.append((ruc, nombre, f"error: {str(e)[:120]}"))
-            esperar(PAUSA_ENTRE_FONDOS["base"], PAUSA_ENTRE_FONDOS["jitter"])
-            continue
+        # --- Reintentos: hasta 3 intentos por fondo con espera progresiva ---
+        MAX_REINTENTOS = 3
+        fondo_ok = False
+        ultimo_motivo = ""
 
-        vs_listado = res.get("vs_listado") or vs_listado
-
-        if res["status"] == "ok":
-            campos = res["campos"]
-            resultados.append(campos)
-            procesados.add(ruc)
-            _guardar_checkpoint(procesados, resultados)
-
-            perm_c = campos.get("permanencia_cantidad") or "NA"
-            perm_u = campos.get("permanencia_unidad") or "NA"
-            cat    = campos.get("categoria_plazo", "?")
-            log.info(f"OK  Permanencia: {perm_c} {perm_u}  =>  {cat}")
-            sin_detalle_seguidos = 0
-        else:
-            log.warning(f"=> Fallo: {res['status']}")
-            fallidos.append((ruc, nombre, res["status"]))
-            if res["status"] == "sin_detalle":
-                sin_detalle_seguidos += 1
-                if sin_detalle_seguidos >= MAX_SIN_DETALLE_SEGUIDOS:
-                    log.error(
-                        f"{sin_detalle_seguidos} fondos seguidos sin detalle: "
-                        "listado no responde bien. Deteniendo."
+        for intento in range(1, MAX_REINTENTOS + 1):
+            if intento > 1:
+                pausa_retry = 10 * intento  # 20s, 30s
+                log.info(
+                    f"  Reintento {intento}/{MAX_REINTENTOS} "
+                    f"para {nombre[:50]}... (espera {pausa_retry}s)"
+                )
+                esperar(pausa_retry, 5)
+                # Re-navegar al listado para limpiar estado
+                try:
+                    nav_retry = navegar_al_listado(session)
+                    url_listado = nav_retry["url_listado"]
+                    vs_listado = nav_retry["vs"]
+                    filas_retry = nav_retry["fondos"]
+                    fondo_retry = next(
+                        (f for f in filas_retry if f["ruc"] == ruc), None
                     )
+                    if fondo_retry is None:
+                        log.warning(f"  RUC {ruc} no encontrado en reintento.")
+                        ultimo_motivo = "no_en_listado_retry"
+                        continue
+                    fondo = fondo_retry
+                except IPBlockedError:
+                    ip_bloqueada = True
+                    log.error("IP BLOQUEADA en reintento. Deteniendo sesión.")
                     break
-            else:
+                except Exception as e_nav:
+                    log.warning(f"  Error re-navegando en reintento: {e_nav}")
+                    ultimo_motivo = f"error_nav_retry: {str(e_nav)[:80]}"
+                    continue
+
+            try:
+                res = scrape_caract_fondo(
+                    session, url_listado, vs_listado, fondo
+                )
+            except IPBlockedError:
+                ip_bloqueada = True
+                log.error("IP BLOQUEADA. Deteniendo sesión.")
+                break
+            except Exception as e:
+                log.error(f"Error inesperado (intento {intento}): {e}")
+                ultimo_motivo = f"error: {str(e)[:120]}"
+                continue
+
+            vs_listado = res.get("vs_listado") or vs_listado
+
+            if res["status"] == "ok":
+                campos = res["campos"]
+                resultados.append(campos)
+                procesados.add(ruc)
+                _guardar_checkpoint(procesados, resultados)
+
+                perm_c = campos.get("permanencia_cantidad") or "NA"
+                perm_u = campos.get("permanencia_unidad") or "NA"
+                cat    = campos.get("categoria_plazo", "?")
+                log.info(f"OK  Permanencia: {perm_c} {perm_u}  =>  {cat}")
+                if intento > 1:
+                    log.info(f"  => Exitoso en intento {intento}")
                 sin_detalle_seguidos = 0
+                fondo_ok = True
+                break
+            else:
+                ultimo_motivo = res["status"]
+                log.warning(
+                    f"=> Fallo (intento {intento}): {res['status']}"
+                )
+                if res["status"] == "sin_detalle":
+                    sin_detalle_seguidos += 1
+                else:
+                    sin_detalle_seguidos = 0
+
+        if ip_bloqueada:
+            break
+
+        if not fondo_ok:
+            fallidos.append((ruc, nombre, ultimo_motivo))
+            if sin_detalle_seguidos >= MAX_SIN_DETALLE_SEGUIDOS:
+                log.error(
+                    f"{sin_detalle_seguidos} fondos seguidos sin detalle: "
+                    "listado no responde bien. Deteniendo."
+                )
+                break
 
         esperar(PAUSA_ENTRE_FONDOS["base"], PAUSA_ENTRE_FONDOS["jitter"])
+
+    # === Pase final: reintentar fondos que fallaron ========================
+    if fallidos and not ip_bloqueada:
+        separador("PASE FINAL — REINTENTOS DE FONDOS FALLIDOS")
+        log.info(
+            f"{len(fallidos)} fondo(s) fallaron. "
+            "Re-navegando al portal para reintentar cada uno..."
+        )
+        fondos_a_reintentar = list(fallidos)
+        fallidos.clear()
+
+        for idx_retry, (ruc_r, nombre_r, motivo_prev) in enumerate(
+            fondos_a_reintentar, 1
+        ):
+            pausa_base_retry = 15  # espera más larga entre reintentos finales
+            log.info(
+                f"\n  REINTENTO FINAL {idx_retry}/{len(fondos_a_reintentar)} "
+                f"| RUC {ruc_r} | {nombre_r[:55]}"
+            )
+            log.info(f"  Motivo previo: {motivo_prev}")
+            esperar(pausa_base_retry, 5)
+
+            # Re-navegar para limpiar estado
+            try:
+                nav_r = navegar_al_listado(session)
+                url_listado = nav_r["url_listado"]
+                vs_listado  = nav_r["vs"]
+                filas_r     = nav_r["fondos"]
+            except IPBlockedError:
+                ip_bloqueada = True
+                log.error("IP BLOQUEADA en pase final. Deteniendo.")
+                fallidos.append((ruc_r, nombre_r, "ip_bloqueada_retry_final"))
+                break
+            except Exception as e_nav:
+                log.warning(f"  Error navegando en retry final: {e_nav}")
+                fallidos.append((ruc_r, nombre_r, f"error_nav_final: {str(e_nav)[:80]}"))
+                continue
+
+            fondo_r = next(
+                (f for f in filas_r if f["ruc"] == ruc_r), None
+            )
+            if fondo_r is None:
+                log.warning(f"  RUC {ruc_r} no encontrado en listado.")
+                fallidos.append((ruc_r, nombre_r, "no_en_listado_final"))
+                continue
+
+            try:
+                res_r = scrape_caract_fondo(
+                    session, url_listado, vs_listado, fondo_r
+                )
+            except IPBlockedError:
+                ip_bloqueada = True
+                log.error("IP BLOQUEADA en retry final. Deteniendo.")
+                fallidos.append((ruc_r, nombre_r, "ip_bloqueada_retry_final"))
+                break
+            except Exception as e_r:
+                log.error(f"  Error en retry final: {e_r}")
+                fallidos.append((ruc_r, nombre_r, f"error_final: {str(e_r)[:120]}"))
+                continue
+
+            vs_listado = res_r.get("vs_listado") or vs_listado
+
+            if res_r["status"] == "ok":
+                campos_r = res_r["campos"]
+                resultados.append(campos_r)
+                procesados.add(ruc_r)
+                _guardar_checkpoint(procesados, resultados)
+                perm_c_r = campos_r.get("permanencia_cantidad") or "NA"
+                perm_u_r = campos_r.get("permanencia_unidad") or "NA"
+                cat_r    = campos_r.get("categoria_plazo", "?")
+                log.info(
+                    f"  => RECUPERADO  Permanencia: {perm_c_r} {perm_u_r}"
+                    f"  =>  {cat_r}"
+                )
+            else:
+                log.warning(f"  => Fallo definitivo: {res_r['status']}")
+                fallidos.append((ruc_r, nombre_r, f"final:{res_r['status']}"))
+
+        if not fallidos:
+            log.info("Todos los fondos fallidos fueron RECUPERADOS exitosamente.")
 
     # === Resumen ===
     separador("RESUMEN EXTRACCIÓN")
@@ -1020,7 +1169,7 @@ def scrape_caracteristicas() -> list:
     if fallidos:
         log.warning(
             f"Fondos sin características ({len(fallidos)}) "
-            "— se reintentarán al volver a ejecutar:"
+            "— fallaron incluso después de reintentos:"
         )
         for ruc_f, nombre_f, motivo in fallidos:
             log.warning(f"  - {ruc_f} | {motivo} | {nombre_f[:60]}")
@@ -1122,12 +1271,11 @@ _CAT_LABEL = {
     ">361_DIAS":       "> 361 días",
     "FONDO_COLECTIVO": "Fondo Colectivo",
     "FONDO_COTIZADO":  "Fondo Cotizado",
-    "REVISAR":         "Revisar",
 }
 
 _CAT_ORDEN = [
     "<30_DIAS", "30_90", "90_180", "180_361", ">361_DIAS",
-    "FONDO_COLECTIVO", "FONDO_COTIZADO", "REVISAR",
+    "FONDO_COLECTIVO", "FONDO_COTIZADO",
 ]
 
 # ── Colores por categoría (para etiquetas en hojas de detalle) ─────────
@@ -1139,14 +1287,13 @@ _CAT_COLOR = {
     ">361_DIAS":       "F4B6B6",   # rojo claro
     "FONDO_COLECTIVO": "D9D2E9",   # morado claro
     "FONDO_COTIZADO":  "D0E0E3",   # teal claro
-    "REVISAR":         "D9D9D9",   # gris claro
 }
 
 # Headers del resumen con etiquetas cortas para categorías
 _RES_HEADERS = [
     "Administradora", "Fondos",
     "< 30d", "30–90", "90–180", "180–361", "> 361d",
-    "Colect.", "Cotiz.", "Revisar",
+    "Colect.", "Cotiz.",
 ]
 
 
@@ -1344,18 +1491,18 @@ def _guardar_xlsx(resultados: list):
     ws.sheet_properties.tabColor = AZUL_OSCURO
 
     # ── Cabecera institucional ────────────────────────────────────────
-    ws.merge_cells("A1:J1")
+    ws.merge_cells("A1:I1")
     c = ws["A1"]
     c.value = "CARACTERÍSTICAS DE FONDOS DE INVERSIÓN"
     c.font = stl_titulo
     c.alignment = Alignment(vertical="center")
 
-    ws.merge_cells("A2:J2")
+    ws.merge_cells("A2:I2")
     ws["A2"].value = "Superintendencia de Compañías, Valores y Seguros del Ecuador (SCVS)"
     ws["A2"].font = Font(size=10, name="Calibri", color=GRIS_SUB)
 
     # Línea separadora (borde inferior grueso en fila 2)
-    for ci in range(1, 11):
+    for ci in range(1, 10):
         ws.cell(row=2, column=ci).border = Border(
             bottom=Side("medium", color=AZUL_MEDIO))
 
@@ -1411,7 +1558,7 @@ def _guardar_xlsx(resultados: list):
         total_fondos += len(fondos_admin)
         cats = {}
         for f in fondos_admin:
-            cat = f.get("categoria_plazo", "REVISAR")
+            cat = f.get("categoria_plazo", ">361_DIAS")
             cats[cat] = cats.get(cat, 0) + 1
 
         # Nombre corto de administradora
@@ -1436,7 +1583,7 @@ def _guardar_xlsx(resultados: list):
 
         # Fila alternada
         if idx % 2 == 1:
-            for ci in range(1, 11):
+            for ci in range(1, 10):
                 ws.cell(row=row, column=ci).fill = stl_alt_fill
 
     # ── Fila de TOTALES con estilo destacado ──────────────────────────
@@ -1462,7 +1609,7 @@ def _guardar_xlsx(resultados: list):
     # ── Anchos del resumen ────────────────────────────────────────────
     ws.column_dimensions["A"].width = 28
     ws.column_dimensions["B"].width = 9
-    for ci in range(3, 11):
+    for ci in range(3, 10):
         ws.column_dimensions[get_column_letter(ci)].width = 10
 
     # Ocultar cuadrícula para aspecto más limpio
@@ -1568,7 +1715,7 @@ def _guardar_xlsx(resultados: list):
 
                 # ── Formatear categoría de plazo ──
                 if col_key == "categoria_plazo":
-                    cat_raw = str(val).strip() if val else "REVISAR"
+                    cat_raw = str(val).strip() if val else ">361_DIAS"
                     c.value = _CAT_LABEL.get(cat_raw, cat_raw)
                     color = _CAT_COLOR.get(cat_raw, "D9D9D9")
                     c.fill = PatternFill("solid", fgColor=color)
@@ -1672,7 +1819,7 @@ def _guardar_xlsx(resultados: list):
 
 def _actualizar_clasificacion(resultados: list):
     """Actualizar clasificacion_fondos_plazo.csv con las categorías extraídas.
-    Solo sobreescribe fondos que tenían 'REVISAR' o cuya categoría cambió."""
+    Solo sobreescribe fondos cuya categoría cambió."""
     if not FILE_CLASIF.exists():
         log.warning(f"{FILE_CLASIF} no encontrado. No se actualiza clasificación.")
         return
@@ -1697,7 +1844,7 @@ def _actualizar_clasificacion(resultados: list):
 
         campos = por_ruc[ruc]
         nueva_cat = campos.get("categoria_plazo", "")
-        if not nueva_cat or nueva_cat == "REVISAR":
+        if not nueva_cat:
             continue
 
         cat_actual = str(row.get("CATEGORIA_PLAZO", "")).strip()
@@ -1720,9 +1867,6 @@ def _actualizar_clasificacion(resultados: list):
             log.info("Distribución de categorías:")
             for cat, cnt in conteo.items():
                 log.info(f"  {cat}: {cnt}")
-            revisar = (df_clasif["CATEGORIA_PLAZO"] == "REVISAR").sum()
-            if revisar > 0:
-                log.warning(f"  => Aún quedan {revisar} fondos en REVISAR")
     else:
         log.info("Clasificación sin cambios nuevos.")
 
