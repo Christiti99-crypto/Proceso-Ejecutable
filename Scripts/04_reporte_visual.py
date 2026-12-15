@@ -473,6 +473,35 @@ def determinar_fechas_referencia(fechas_sorted):
 # LECTURA DE DATOS
 # ===========================================================================
 
+def _es_fila_header(df_raw, fila_idx):
+    """Verifica si una fila parece ser un encabezado real (no metadata/datos).
+
+    Criterios:
+      1. Tiene al menos 3 celdas no vacías (un header real nombra varias cols).
+      2. Las celdas son texto corto (< 50 chars), no valores largos.
+      3. Contiene "fecha" en alguna celda.
+    """
+    ncols = df_raw.shape[1]
+    vals = []
+    for j in range(ncols):
+        v = str(df_raw.iloc[fila_idx, j]).strip()
+        if v.lower() in ("nan", "none", ""):
+            vals.append("")
+        else:
+            vals.append(v)
+
+    non_empty = [v for v in vals if v]
+    if len(non_empty) < 3:
+        return False
+    # Si hay celdas muy largas (> 50 chars), no es header
+    if any(len(v) > 50 for v in non_empty):
+        return False
+    # Debe contener "fecha"
+    if not any("fecha" in v.lower() for v in non_empty):
+        return False
+    return True
+
+
 def leer_hoja_consolidado(ruta: Path, nombre_hoja: str) -> pd.DataFrame | None:
     try:
         df_raw = pd.read_excel(ruta, sheet_name=nombre_hoja, header=None,
@@ -483,21 +512,47 @@ def leer_hoja_consolidado(ruta: Path, nombre_hoja: str) -> pd.DataFrame | None:
     if df_raw.empty:
         return None
 
+    # --- Detección robusta del encabezado ---
+    # Paso 1: buscar fila que parezca header real (corta, múltiples celdas)
     header_row = None
-    for i in range(min(20, len(df_raw))):
-        for j in range(min(10, df_raw.shape[1])):
-            if "fecha" in str(df_raw.iloc[i, j]).lower().strip():
-                header_row = i
-                break
-        if header_row is not None:
+    for i in range(min(30, len(df_raw))):
+        if _es_fila_header(df_raw, i):
+            header_row = i
             break
+
+    # Paso 2 (fallback): buscar cualquier fila con "fecha" en celda corta
     if header_row is None:
+        for i in range(min(30, len(df_raw))):
+            for j in range(min(15, df_raw.shape[1])):
+                cell = str(df_raw.iloc[i, j]).strip()
+                if "fecha" in cell.lower() and len(cell) < 40:
+                    header_row = i
+                    break
+            if header_row is not None:
+                break
+
+    if header_row is None:
+        log.info(f"  Hoja '{nombre_hoja}': sin fila de encabezado detectada")
+        # Diagnóstico: mostrar primeras filas para debug
+        for dbg_i in range(min(5, len(df_raw))):
+            vals_dbg = [
+                str(df_raw.iloc[dbg_i, j])[:30]
+                for j in range(min(6, df_raw.shape[1]))
+            ]
+            log.info(f"    fila {dbg_i}: {vals_dbg}")
         return None
+
+    log.info(f"  Hoja '{nombre_hoja}': header detectado en fila {header_row}")
 
     df = pd.read_excel(ruta, sheet_name=nombre_hoja, header=header_row,
                        engine="openpyxl")
     df.columns = [str(c).strip() for c in df.columns]
     df = df.dropna(how="all")
+
+    log.info(
+        f"  Hoja '{nombre_hoja}': columnas reales: "
+        f"{[c for c in df.columns if not c.startswith('Unnamed')]}"
+    )
 
     col_archivo = None
     for c in df.columns:
