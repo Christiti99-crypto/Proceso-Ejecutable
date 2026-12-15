@@ -1437,13 +1437,17 @@ def generar_reporte_visual() -> str | None:
     for hoja in hojas_datos:
         df = leer_hoja_consolidado(consolidado_path, hoja)
         if df is None:
+            log.info(f"  Hoja '{hoja}': omitida (sin datos o sin fila cabecera)")
             continue
+
+        log.info(f"  Hoja '{hoja}': {len(df)} filas, cols: {list(df.columns)[:8]}...")
 
         col_fecha = None
         for c in df.columns:
             if "fecha" in c.lower():
                 col_fecha = c; break
         if col_fecha is None:
+            log.info(f"  Hoja '{hoja}': omitida (sin columna 'fecha')")
             continue
 
         col_pat = buscar_columna_metrica(list(df.columns), KW_PATRIMONIO)
@@ -1452,7 +1456,16 @@ def generar_reporte_visual() -> str | None:
         if col_par is None:
             col_par = buscar_columna_metrica(list(df.columns), KW_PARTICIPES)
         if col_pat is None and col_par is None:
+            log.info(
+                f"  Hoja '{hoja}': omitida "
+                f"(sin columna patrimonio/partícipes)"
+            )
             continue
+
+        log.info(
+            f"  Hoja '{hoja}': fecha='{col_fecha}', "
+            f"patrimonio='{col_pat}', participes='{col_par}'"
+        )
 
         df["RUC"] = df["ARCHIVO_ORIGEN"].apply(extraer_ruc_de_archivo)
 
