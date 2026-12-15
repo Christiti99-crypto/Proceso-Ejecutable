@@ -43,7 +43,8 @@ logging.basicConfig(
 )
 log = logging.getLogger("reporte_visual")
 
-BASE_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+BASE_DIR   = SCRIPT_DIR.parent          # raíz del repositorio
 OUTPUT_DIR = BASE_DIR / "BDD Final" / "resumen_diario"
 LOGO_FILENAME = "logo_fideval.png"
 
@@ -1695,7 +1696,7 @@ def generar_reporte_visual() -> str | None:
                                 header_offset=ENCABEZADO_FILAS)
             frs2 = fr.strftime("%d/%m/%Y") if fr else "N/D"
             tc = nf + len(extra_h)
-            lp = BASE_DIR / "assets" / LOGO_FILENAME
+            lp = SCRIPT_DIR / "assets" / LOGO_FILENAME
             escribir_encabezado(writer.book, writer.sheets[nh], tc, frs2,
                                 nombre_hoja, logo_path=lp)
             hojas_ok += 1
@@ -1704,7 +1705,7 @@ def generar_reporte_visual() -> str | None:
         if hojas_ok > 0 and fr_g:
             generar_hoja_resumen(writer, df_all, mapeo_caract,
                                 fr_g, fp_g, fm_g, fa_g, tf_g,
-                                logo_path=BASE_DIR/"assets"/LOGO_FILENAME)
+                                logo_path=SCRIPT_DIR/"assets"/LOGO_FILENAME)
 
         # INFO
         if hojas_ok > 0:
