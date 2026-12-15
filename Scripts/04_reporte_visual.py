@@ -107,6 +107,29 @@ AZUL_MEDIO   = "#2E75B6"
 
 
 # ===========================================================================
+# BÚSQUEDA DE CSV EN MÚLTIPLES RUTAS
+# ===========================================================================
+
+def _buscar_csv(nombre_archivo: str) -> Path | None:
+    """Buscar un CSV en múltiples rutas posibles (pipeline produce archivos
+    en distintos directorios según el script que los genera)."""
+    rutas_posibles = [
+        OUTPUT_DIR / nombre_archivo,                       # BDD Final/resumen_diario/
+        BASE_DIR / "data" / "caracteristicas" / nombre_archivo,  # data/caracteristicas/ (script 05)
+        BASE_DIR / nombre_archivo,                         # raíz del repo (script 05 clasif)
+    ]
+    for ruta in rutas_posibles:
+        if ruta.exists():
+            log.info(f"  CSV encontrado: {ruta}")
+            return ruta
+    log.info(
+        f"  CSV '{nombre_archivo}' no encontrado en rutas: "
+        f"{[str(r) for r in rutas_posibles]}"
+    )
+    return None
+
+
+# ===========================================================================
 # FUNCIONES DE CLASIFICACIÓN
 # ===========================================================================
 
@@ -155,9 +178,8 @@ def _clasificar_por_nombre(nombre_fondo: str) -> str | None:
 
 def cargar_clasificacion_csv(directorio: Path) -> dict:
     """Cargar mapeo RUC → categoría desde clasificacion_fondos_plazo.csv."""
-    ruta = directorio / CLASIFICACION_CSV
-    if not ruta.exists():
-        log.info(f"  CSV de clasificación no encontrado: {ruta.name}")
+    ruta = _buscar_csv(CLASIFICACION_CSV)
+    if ruta is None:
         return {}
     try:
         df = pd.read_csv(ruta, dtype=str)
@@ -197,13 +219,12 @@ def cargar_caracteristicas_csv(directorio: Path) -> tuple:
       6. clasificar por nombre
       7. Default: Más de 361 días (nunca Sin Clasificar)
     """
-    ruta = directorio / CARACTERISTICAS_CSV
+    ruta = _buscar_csv(CARACTERISTICAS_CSV)
     mapeo_cat = {}
     mapeo_nombre = {}
     mapeo_permanencia = {}
 
-    if not ruta.exists():
-        log.info(f"  CSV de características no encontrado: {ruta.name}")
+    if ruta is None:
         return None, mapeo_cat, mapeo_nombre, mapeo_permanencia
 
     try:
@@ -417,11 +438,12 @@ def _limpiar_nombre_admin(nombre_upper: str) -> str:
         return "GENERATRUST"
     if "HOPE" in nombre_upper or "FIDUHOPE" in nombre_upper:
         return "HOPE"
-    if "ATLANT" in nombre_upper or "FIDUTLAN" in nombre_upper:
+    if ("ATLANT" in nombre_upper or "ATLÁNTIDA" in nombre_upper
+            or "FIDUTLAN" in nombre_upper):
         return "FIDUTLAN"
     if "ZION" in nombre_upper:
         return "ZION"
-    if "FUTURA" in nombre_upper:
+    if "FUTURA" in nombre_upper or "FUTURFID" in nombre_upper:
         return "FUTURA"
     if "FINNOVARE" in nombre_upper:
         return "FINNOVARE"
@@ -896,10 +918,37 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
 
     frs = fecha_ref.strftime("%d/%m/%Y")
 
-    # --- datos base ---
-    df_ref = df_all[df_all["FECHA"] == fecha_ref].copy()
-    if df_ref.empty:
+    # --- datos base (incluir TODAS las administradoras) ---
+    df_ref_base = df_all[df_all["FECHA"] == fecha_ref].copy()
+
+    # Obtener TODAS las administradoras del dataset completo
+    todas_admins_set = set(df_all["GRUPO_ADMIN"].unique())
+
+    # Admins con datos en fecha_ref
+    admins_en_ref = set()
+    if not df_ref_base.empty:
+        admins_en_ref = set(df_ref_base["GRUPO_ADMIN"].unique())
+
+    # Para admins SIN datos en fecha_ref, agregar su última fecha disponible
+    admins_sin_ref = todas_admins_set - admins_en_ref
+    frames_ref = [df_ref_base] if not df_ref_base.empty else []
+
+    for adm in sorted(admins_sin_ref):
+        df_adm = df_all[(df_all["GRUPO_ADMIN"] == adm) &
+                        df_all["PATRIMONIO"].notna()]
+        if not df_adm.empty:
+            ultima_fecha = df_adm["FECHA"].max()
+            df_adm_uf = df_adm[df_adm["FECHA"] == ultima_fecha]
+            frames_ref.append(df_adm_uf)
+            log.info(
+                f"  Resumen: {adm} sin datos al "
+                f"{fecha_ref.strftime('%d/%m')}, "
+                f"usando última fecha {ultima_fecha.strftime('%d/%m/%Y')}"
+            )
+
+    if not frames_ref:
         return
+    df_ref = pd.concat(frames_ref, ignore_index=True)
 
     pat_admin = (df_ref.dropna(subset=["PATRIMONIO"])
                  .groupby("GRUPO_ADMIN")["PATRIMONIO"].sum()
@@ -912,6 +961,11 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
                      .sum().reset_index())
 
     n_fondos = df_ref["RUC"].nunique() if "RUC" in df_ref.columns else len(df_ref)
+
+    # Filtrar "SIN INFO" del ranking (fondos no matcheados con catálogo)
+    admins_reales = [a for a in pat_admin.index if a.upper() not in ("SIN INFO", "OTROS")]
+    pat_admin = pat_admin.reindex(admins_reales)
+
     n_admins = len(pat_admin)
     total_mercado = pat_admin.sum()
     admins_orden = pat_admin.index.tolist()
@@ -1054,6 +1108,12 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
     for c in range(tc+1):
         ws.write(row, c, "", fmt_kpi_brd)
     row += 2
+
+    # ==== ANCHOS COLUMNAS MARKET SHARE ====
+    ws.set_column(0, 0, 6)     # #
+    ws.set_column(1, 2, 12)    # Administradora (merge)
+    ws.set_column(3, 3, 16)    # Patrimonio (MM)
+    ws.set_column(4, 5, 11)    # % Part. / % Acum.
 
     # ==== SECCIÓN 2: MARKET SHARE ====
     sec2 = row
@@ -1482,8 +1542,8 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
             f"Variación Anual ({frs} vs {afr})", pat_anio_c, True)
 
     # === COLUMNAS ===
-    ws.set_column(0, 0, 18)
-    ws.set_column(1, n_adm + 1, 10)
+    ws.set_column(0, 0, 22)
+    ws.set_column(1, n_adm + 1, 12)
 
     ws.outline_settings(True, False, False, False)
     ws.hide_gridlines(2)
@@ -1510,10 +1570,10 @@ def generar_reporte_visual() -> str | None:
     catalogo = cargar_catalogo(OUTPUT_DIR)
     col_nombre_fondo = encontrar_col_nombre_fondo(catalogo) if catalogo is not None else None
 
-    mapeo_csv_clasif = cargar_clasificacion_csv(OUTPUT_DIR)
+    mapeo_csv_clasif = cargar_clasificacion_csv(None)
 
     df_caract, mapeo_caract, mapeo_nombre_fondo, mapeo_permanencia = \
-        cargar_caracteristicas_csv(OUTPUT_DIR)
+        cargar_caracteristicas_csv(None)
 
     # Log distribución de categorías
     if mapeo_caract:
@@ -1693,6 +1753,11 @@ def generar_reporte_visual() -> str | None:
             if ADMIN_PRINCIPAL in admins_s:
                 admins_s.remove(ADMIN_PRINCIPAL)
                 admins_s.insert(0, ADMIN_PRINCIPAL)
+            # Mover SIN INFO / OTROS al final
+            for _tail in ("SIN INFO", "OTROS"):
+                if _tail in admins_s:
+                    admins_s.remove(_tail)
+                    admins_s.append(_tail)
 
             # === CONSTRUIR FILAS (3 niveles, 7 categorías SIEMPRE) ===
             rows_list = []; row_names = []; row_types_list = []
