@@ -1,81 +1,54 @@
 #!/usr/bin/env python3
-###############################################################################
-# 04_reporte_visual.py
-# Reporte visual — Desglose por Administradora y Categoría de Plazo
-# CON variaciones + Market Share + Resumen Ejecutivo con gráficos
-###############################################################################
-#
-# ENTRADA:
-#   - BDD Final/resumen_diario/CONSOLIDADO_resumen_diario_*.xlsx
-#   - BDD Final/resumen_diario/fondos_vigentes.csv
-#   - BDD Final/resumen_diario/clasificacion_fondos_plazo.csv (opcional)
-#
-# SALIDA:
-#   - REPORTE_VISUAL_resumen_diario_YYYYMMDD_HHMM.xlsx con hojas:
-#     1) "Patrimonio Total"    — patrimonio neto por admin + categoría + fecha
-#     2) "Num Participes"      — total de partícipes por admin + categoría
-#     3) "Resumen Ejecutivo"   — gráficos competitivos de barras horizontales
-#     4) "INFO"                — metadatos y clasificación de fondos
-#
-#     Filas (por hoja de datos):
-#       FIDEVAL         + sub-filas por categoría de plazo
-#       [Admin 2]       + sub-filas (ordenadas por patrimonio desc)
-#       [Admin 3]       + sub-filas
-#       ...
-#       TOTAL FONDOS    (suma de TODAS las administradoras)
-#
-#     Categorías de plazo (7 categorías estándar):
-#       Menos de 30 días | 30 a 90 días | 90 a 180 días |
-#       180 a 361 días | Más de 361 días | Fondo Cotizado | Fondo Colectivo
-#
-#     Columnas adicionales:
-#       Var Día (abs + %) | Var Mes (abs + %) | Var Año (abs + %) | % Part.
-#
-# USO:
-#   python Scripts/04_reporte_visual.py
-#
-# REQUISITOS:
-#   pip install pandas openpyxl xlsxwriter numpy
-###############################################################################
+"""04_reporte_visual.py — Reporte Visual de Patrimonio / Partícipes
+desagregado por Administradora → Categoría de Plazo → Fondo Individual.
 
-import sys
-import re
+ENTRADA:
+  - BDD Final/resumen_diario/CONSOLIDADO_resumen_diario_*.xlsx
+  - BDD Final/resumen_diario/fondos_vigentes.csv  (catálogo)
+  - BDD Final/resumen_diario/clasificacion_fondos_plazo.csv (opcional)
+  - BDD Final/resumen_diario/caracteristicas_fondos.csv (productos)
+
+SALIDA:
+  - BDD Final/resumen_diario/REPORTE_VISUAL_resumen_diario_YYYYMMDD_HHMM.xlsx
+    * Hoja "Patrimonio Total" — Admin → Categoría → Fondo
+    * Hoja "Num Participes"  — ídem
+    * Hoja "Resumen Ejecutivo" — KPI + Market Share + Composición + Variación
+    * Hoja "INFO"
+"""
+
+from __future__ import annotations
+
 import logging
-import calendar
+import sys
 from datetime import datetime
 from pathlib import Path
 
-import pandas as pd
 import numpy as np
+import pandas as pd
 
-# ---------------------------------------------------------------------------
-# CONFIGURACION
-# ---------------------------------------------------------------------------
-BASE_DIR = Path(__file__).resolve().parent.parent
+# ===========================================================================
+# CONFIGURACIÓN
+# ===========================================================================
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%H:%M:%S",
+)
+log = logging.getLogger("reporte_visual")
+
+BASE_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = BASE_DIR / "BDD Final" / "resumen_diario"
+LOGO_FILENAME = "logo_fideval.png"
 
-# Hojas de metadatos en el consolidado (NO contienen datos de fondos)
-HOJAS_EXCLUIR = {"RESUMEN", "RESUMEN_GRUPOS", "RESUMEN_ARCHIVOS"}
-
-# Administradora principal — siempre aparece primera en el reporte
 ADMIN_PRINCIPAL = "FIDEVAL"
 
-# Lista de administradoras conocidas (para word-boundary matching)
-ADMIN_CONOCIDAS = [
-    "FIDEVAL", "FIDUCIA", "ANEFI", "GENESIS", "VANGUARDIA",
-    "ADMUNIFONDOS", "AFPV", "CAPITALIUM", "FIDUHOPE", "FIDUTLAN",
-    "FINNOVARE", "FUTURFID", "GENERATRUST", "MAXFONDOS",
-    "PLUSFONDOS", "SMARTFONDOS", "ZION",
-]
+HOJAS_EXCLUIR = {
+    "PORTADA", "INFO", "RESUMEN", "METADATA", "CONFIG", "NOTAS",
+    "TEMPLATE", "INSTRUCCIONES",
+}
 
-# Palabras clave para detectar columnas automaticamente
-KW_PATRIMONIO = ["patrimonio"]
-KW_PARTICIPES = ["participe", "partícipe"]
-KW_PARTICIPES_EXCLUIR = ["nuevo", "retirad", "retiro"]
-
-# ---------------------------------------------------------------------------
-# CLASIFICACION POR DIAS — 7 categorías estándar
-# ---------------------------------------------------------------------------
+# --- Categorías de plazo estandarizadas (orden fijo) ---
 CATEGORIAS_PLAZO = [
     "Menos de 30 días",
     "30 a 90 días",
@@ -87,496 +60,451 @@ CATEGORIAS_PLAZO = [
 ]
 CATEGORIA_SIN_CLASIFICAR = "Sin Clasificar"
 
-# Archivo CSV con la clasificación manual/verificada de cada fondo
-CLASIFICACION_CSV = "clasificacion_fondos_plazo.csv"
-
-# Mapeo de códigos cortos del CSV → nombre completo de categoría
+# Mapeo de código corto → etiqueta de categoría
 MAPEO_CODIGO_CATEGORIA = {
-    "<30_DIAS":         "Menos de 30 días",
-    "30_90":            "30 a 90 días",
-    "90_180":           "90 a 180 días",
-    "180_361":          "180 a 361 días",
-    ">361_DIAS":        "Más de 361 días",
-    "FONDO_COTIZADO":   "Fondo Cotizado",
-    "FONDO_COLECTIVO":  "Fondo Colectivo",
-    "REVISAR":          CATEGORIA_SIN_CLASIFICAR,
-    "SIN_CLASIFICAR":   CATEGORIA_SIN_CLASIFICAR,
-    # Aceptar también nombres completos
-    "Menos de 30 días": "Menos de 30 días",
-    "30 a 90 días":     "30 a 90 días",
-    "90 a 180 días":    "90 a 180 días",
-    "180 a 361 días":   "180 a 361 días",
-    "Más de 361 días":  "Más de 361 días",
-    "Fondo Cotizado":   "Fondo Cotizado",
-    "Fondo Colectivo":  "Fondo Colectivo",
-    "Sin Clasificar":   CATEGORIA_SIN_CLASIFICAR,
+    "<30_DIAS":        "Menos de 30 días",
+    "30_90":           "30 a 90 días",
+    "90_180":          "90 a 180 días",
+    "180_361":         "180 a 361 días",
+    ">361_DIAS":       "Más de 361 días",
+    "FONDO_COTIZADO":  "Fondo Cotizado",
+    "FONDO_COLECTIVO": "Fondo Colectivo",
+    "REVISAR":         CATEGORIA_SIN_CLASIFICAR,
 }
 
-# Encabezado institucional Fideval
-ENCABEZADO_FILAS = 4   # filas 0-3: logo + título + subtítulo + separador
-LOGO_FILENAME = "logo_fideval.png"
+CLASIFICACION_CSV = "clasificacion_fondos_plazo.csv"
+CARACTERISTICAS_CSV = "caracteristicas_fondos.csv"
 
-# Colores corporativos
+# Administradoras conocidas (para normalización)
+ADMIN_CONOCIDAS = [
+    "FIDEVAL", "FIDUCIA", "AFP GENESIS", "GENESIS", "AFPV",
+    "CAPITALIUM", "SMARTFONDOS", "PLUSFONDOS", "MAXIMIZA",
+    "MAXFONDOS", "ANEFI", "VANGUARDIA", "VANGUARDFONDOS",
+    "ADMUNIFONDOS", "GENERATRUST", "HOPE", "FIDUHOPE",
+    "FIDUTLAN", "ATLÁNTIDA", "ATLANTIDA", "ZION", "FUTURA",
+    "FINNOVARE",
+]
+
+# Keywords para detectar métricas
+KW_PATRIMONIO = ["patrimonio", "valor_total", "total_patrimonio", "monto"]
+KW_PARTICIPES = ["participe", "partícipe", "aportante", "num_participes",
+                  "numero_participes"]
+KW_PARTICIPES_EXCLUIR = ["vari", "diferencia", "%", "pct"]
+
+# Encabezado institucional (filas reservadas arriba)
+ENCABEZADO_FILAS = 4
+
+# Branding
 AZUL_FIDEVAL = "#1F3864"
 AZUL_MEDIO = "#2E75B6"
 
-# Posibles nombres de columna para denominación del fondo en el catálogo
-COL_NOMBRE_FONDO_CANDIDATOS = [
-    "denominacion", "denominación", "nombre", "nombre_fondo",
-    "razon_social", "razón_social", "fondo", "descripcion",
-]
 
-# Logging
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    datefmt="%H:%M:%S",
-)
-log = logging.getLogger("reporte_visual")
-
-
-# ---------------------------------------------------------------------------
-# FUNCIONES DE CLASIFICACION
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# FUNCIONES DE CLASIFICACIÓN
+# ===========================================================================
 
 def cargar_clasificacion_csv(directorio: Path) -> dict:
-    """Cargar archivo CSV de clasificación por RUC.
-
-    Returns:
-        dict: {RUC: categoria_plazo}
-    """
+    """Cargar mapeo RUC → categoría desde clasificacion_fondos_plazo.csv."""
     ruta = directorio / CLASIFICACION_CSV
     if not ruta.exists():
-        log.info(f"CSV de clasificación no encontrado: {ruta}")
-        log.info("  Se usará auto-detección para clasificar fondos")
+        log.info(f"  CSV de clasificación no encontrado: {ruta.name}")
         return {}
 
     try:
         df = pd.read_csv(ruta, dtype=str)
-        log.info(f"CSV de clasificación cargado: {len(df)} fondos")
+        col_ruc = None
+        col_cat = None
+        for c in df.columns:
+            cl = c.lower().strip()
+            if "ruc" in cl:
+                col_ruc = c
+            if "categ" in cl or "plazo" in cl or "clasif" in cl:
+                col_cat = c
+        if col_ruc is None or col_cat is None:
+            log.warning("  CSV de clasificación sin columnas ruc/categoría")
+            return {}
+
+        mapeo = {}
+        for _, row in df.iterrows():
+            ruc = str(row[col_ruc]).strip()
+            cat_raw = str(row[col_cat]).strip()
+            cat = MAPEO_CODIGO_CATEGORIA.get(cat_raw, cat_raw)
+            if cat in CATEGORIAS_PLAZO:
+                mapeo[ruc] = cat
+            elif cat_raw.upper() in ("REVISAR", "SIN CLASIFICAR", ""):
+                pass  # dejar sin clasificar
+            else:
+                mapeo[ruc] = cat
+        log.info(f"  CSV clasificación: {len(mapeo)} fondos mapeados")
+        return mapeo
     except Exception as e:
-        log.warning(f"Error leyendo CSV de clasificación: {e}")
+        log.warning(f"  Error leyendo CSV clasificación: {e}")
         return {}
 
-    # Buscar columna RUC
-    col_ruc = None
-    for c in df.columns:
-        if c.upper().strip() in ("RUC", "RUC_FONDO"):
-            col_ruc = c
-            break
-    if col_ruc is None:
-        log.warning("CSV de clasificación sin columna RUC")
-        return {}
 
-    # Buscar columna de categoría
-    col_cat = None
-    for c in df.columns:
-        cl = c.upper().strip()
-        if cl in ("CATEGORIA_PLAZO", "CATEGORIA", "PLAZO", "CLASIFICACION"):
-            col_cat = c
-            break
-    if col_cat is None:
-        log.warning("CSV de clasificación sin columna de categoría")
-        return {}
-
-    mapeo = {}
-    n_ok, n_sin = 0, 0
-    for _, row in df.iterrows():
-        ruc = str(row[col_ruc]).strip()
-        cat_raw = str(row[col_cat]).strip()
-        cat = MAPEO_CODIGO_CATEGORIA.get(cat_raw, cat_raw)
-        if cat in CATEGORIAS_PLAZO:
-            mapeo[ruc] = cat
-            n_ok += 1
-        else:
-            mapeo[ruc] = CATEGORIA_SIN_CLASIFICAR
-            n_sin += 1
-
-    log.info(f"  Clasificados: {n_ok} | Sin clasificar: {n_sin}")
-    return mapeo
+def cargar_caracteristicas_csv(directorio: Path) -> pd.DataFrame | None:
+    """Cargar caracteristicas_fondos.csv completo para nombres y categorías."""
+    ruta = directorio / CARACTERISTICAS_CSV
+    if not ruta.exists():
+        log.info(f"  CSV de características no encontrado: {ruta.name}")
+        return None
+    try:
+        df = pd.read_csv(ruta, dtype=str)
+        log.info(f"  CSV características: {len(df)} fondos cargados")
+        return df
+    except Exception as e:
+        log.warning(f"  Error leyendo CSV características: {e}")
+        return None
 
 
 def _dias_a_categoria(dias: int) -> str:
-    """Convertir número de días a categoría de plazo."""
+    """Convertir días de permanencia a categoría."""
     if dias < 30:
         return "Menos de 30 días"
-    elif dias <= 90:
+    elif dias < 91:
         return "30 a 90 días"
-    elif dias <= 180:
+    elif dias < 181:
         return "90 a 180 días"
-    elif dias <= 361:
+    elif dias < 362:
         return "180 a 361 días"
     else:
         return "Más de 361 días"
 
 
 def clasificar_por_dias_auto(nombre_fondo: str) -> str:
-    """Clasificar un fondo automáticamente desde su nombre completo.
-
-    Solo clasifica cuando hay evidencia clara:
-    - COTIZADO/COLECTIVO en el tipo o nombre
-    - Patrones de liquidez: A LA VISTA, CASH, REPO, LÍQUIDO
-    - Patrones de días explícitos: "N DÍAS", "FLEXIBLE N", "FIXED N", etc.
-    """
-    n = str(nombre_fondo).upper().strip()
-    if not n or n == "NAN":
+    """Intentar clasificar por nombre del fondo (heurístico)."""
+    if not nombre_fondo:
         return CATEGORIA_SIN_CLASIFICAR
+    nombre = nombre_fondo.upper()
 
-    # 1. Tipo: COTIZADO / COLECTIVO (desde el nombre completo del fondo)
-    if "COTIZADO" in n:
-        return "Fondo Cotizado"
-    if "COLECTIVO" in n:
+    if "COLECTIVO" in nombre:
         return "Fondo Colectivo"
+    if "COTIZADO" in nombre:
+        return "Fondo Cotizado"
 
-    # 2. Liquidez inmediata
-    if re.search(r'\bA\s+LA\s+VISTA\b', n):
-        return "Menos de 30 días"
-    if re.search(r'\bCASH\b', n):
-        return "Menos de 30 días"
-    if re.search(r'\bREPO\b', n):
-        return "Menos de 30 días"
-    if re.search(r'\bL[IÍ]QUID[OAE]?Z?\b', n):
-        return "Menos de 30 días"
-
-    # 3. Patrón "N DÍAS" / "N DIA" (el más explícito)
-    m = re.search(r'(\d+)\s*D[IÍ]AS?\b', n)
+    # Detectar días en el nombre
+    import re
+    # Patrón: número seguido de "DÍAS" o "DIA"
+    m = re.search(r'(\d+)\s*(?:DÍAS|DIAS|DIA)', nombre)
     if m:
-        return _dias_a_categoria(int(m.group(1)))
+        dias = int(m.group(1))
+        return _dias_a_categoria(dias)
 
-    # 4. Prefijos conocidos + número = días
-    for prefix in ["FLEXIBLE", "FIXED", "IDEAL"]:
-        m = re.search(prefix + r'\s+(\d+)', n)
-        if m:
-            return _dias_a_categoria(int(m.group(1)))
-
-    # 5. Patrón PLUS (PLUS 180, 30 PLUS, 90 PLUS, PLUS 360)
-    m = re.search(r'\bPLUS\s+(\d+)', n)
-    if m:
-        return _dias_a_categoria(int(m.group(1)))
-    m = re.search(r'(\d+)\s+PLUS\b', n)
-    if m:
-        return _dias_a_categoria(int(m.group(1)))
-
-    # 6. Patrón GENERA xxx N (GENERA ACCION 30, GENERA VALOR 365)
-    m = re.search(r'GENERA\s+\w+\s+(\d+)', n)
-    if m:
-        return _dias_a_categoria(int(m.group(1)))
+    # Patrón: "CORTO PLAZO"
+    if "CORTO PLAZO" in nombre or "CP " in nombre:
+        return "Menos de 30 días"
+    if "LARGO PLAZO" in nombre or "LP " in nombre:
+        return "Más de 361 días"
+    if "MEDIANO PLAZO" in nombre or "MP " in nombre:
+        return "90 a 180 días"
 
     return CATEGORIA_SIN_CLASIFICAR
 
 
 def clasificar_fondo(ruc: str, nombre_fondo: str,
                      mapeo_csv: dict) -> str:
-    """Clasificar un fondo en su categoría de plazo.
-
-    Prioridad:
-      1. Mapeo CSV (clasificación manual/verificada)
-      2. Auto-detección desde el nombre del fondo
-      3. Fallback: 'Sin Clasificar'
-    """
+    """Clasificar fondo: prioridad CSV → auto-detección."""
     ruc_str = str(ruc).strip()
+    if ruc_str in mapeo_csv:
+        return mapeo_csv[ruc_str]
+    # Strip .0 from RUC
+    if ruc_str.endswith(".0"):
+        ruc_str = ruc_str[:-2]
     if ruc_str in mapeo_csv:
         return mapeo_csv[ruc_str]
     return clasificar_por_dias_auto(nombre_fondo)
 
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # FUNCIONES AUXILIARES
-# ---------------------------------------------------------------------------
+# ===========================================================================
 
 def encontrar_consolidado(directorio: Path) -> Path | None:
-    """Buscar el CONSOLIDADO mas reciente."""
-    archivos = sorted(
-        directorio.glob("CONSOLIDADO_resumen_diario_*.xlsx"), reverse=True
+    """Buscar archivo CONSOLIDADO_resumen_diario_*.xlsx más reciente."""
+    candidatos = sorted(
+        directorio.glob("CONSOLIDADO_resumen_diario_*.xlsx"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
     )
-    return archivos[0] if archivos else None
+    return candidatos[0] if candidatos else None
 
 
 def cargar_catalogo(directorio: Path) -> pd.DataFrame | None:
-    """Cargar fondos_vigentes.csv con RUC, administradora y nombre fondo."""
+    """Cargar fondos_vigentes.csv como catálogo."""
     ruta = directorio / "fondos_vigentes.csv"
     if not ruta.exists():
-        log.warning(f"No se encontro catalogo: {ruta}")
         return None
     df = pd.read_csv(ruta, dtype=str)
-    log.info(f"Catalogo cargado: {len(df)} fondos desde {ruta.name}")
-    log.info(f"Columnas del catalogo: {list(df.columns)}")
+    log.info(f"  Catálogo cargado: {len(df)} registros, cols: {list(df.columns)}")
     return df
 
 
 def encontrar_col_nombre_fondo(catalogo: pd.DataFrame) -> str | None:
-    """Buscar la columna de denominacion/nombre del fondo en el catalogo."""
-    cols_lower = {c.lower().strip(): c for c in catalogo.columns}
-    for candidato in COL_NOMBRE_FONDO_CANDIDATOS:
-        if candidato in cols_lower:
-            col_real = cols_lower[candidato]
-            log.info(f"Columna de nombre de fondo encontrada: '{col_real}'")
-            return col_real
-    log.warning(
-        f"No se encontro columna de nombre de fondo. "
-        f"Candidatos: {COL_NOMBRE_FONDO_CANDIDATOS}. "
-        f"Columnas disponibles: {list(catalogo.columns)}"
-    )
+    """Encontrar columna con nombre del fondo en el catálogo."""
+    for c in catalogo.columns:
+        cl = c.lower()
+        if "nombre" in cl and "fondo" in cl:
+            return c
+        if cl in ("nombre_fondo", "fondo", "nombre"):
+            return c
+    # Fallback: columna con más texto largo
+    for c in catalogo.columns:
+        if catalogo[c].dtype == object:
+            avg_len = catalogo[c].astype(str).str.len().mean()
+            if avg_len > 30:
+                return c
     return None
 
 
 def extraer_ruc_de_archivo(nombre_archivo: str) -> str:
-    """rd_0190345678001.xlsx -> 0190345678001"""
-    return str(nombre_archivo).replace("rd_", "").replace(".xlsx", "").strip()
+    """Extraer RUC del nombre de archivo (ej: '1791298349001_*.xlsx' → '1791298349001')."""
+    if not isinstance(nombre_archivo, str):
+        return ""
+    return nombre_archivo.split("_")[0].strip()
 
 
 def clasificar_administradora(nombre_admin: str) -> str:
-    """Clasificar administradora: extraer nombre corto limpio.
-
-    Usa verificación de límite de palabra para evitar que 'FIDUCIA'
-    coincida con 'FIDUCIARIA' (falso positivo por substring).
-    """
-    nombre_upper = str(nombre_admin).upper().strip()
-    for admin in ADMIN_CONOCIDAS:
-        admin_up = admin.upper()
-        idx = nombre_upper.find(admin_up)
-        if idx != -1:
-            end_pos = idx + len(admin_up)
-            if end_pos >= len(nombre_upper) or not nombre_upper[end_pos].isalpha():
-                return admin_up
-    nombre_corto = _limpiar_nombre_admin(nombre_upper)
-    return nombre_corto if nombre_corto and nombre_corto != "NAN" else "SIN INFO"
+    """Normalizar nombre de administradora a nombre corto."""
+    if not isinstance(nombre_admin, str):
+        return "OTROS"
+    nombre = nombre_admin.upper().strip()
+    return _limpiar_nombre_admin(nombre)
 
 
 def _limpiar_nombre_admin(nombre_upper: str) -> str:
-    """Extraer nombre corto de administradora quitando sufijos genéricos."""
-    MAPEO_NOMBRES = {
-        "ADMINISTRADORA DE FONDOS ADMUNIFONDOS": "ADMUNIFONDOS",
-        "FIDUCIARIA ATLÁNTIDA FIDUTLAN": "FIDUTLAN",
-        "FIDUCIARIA ATLANTIDA FIDUTLAN": "FIDUTLAN",
-        "ADMINISTRADORA DE FONDOS DE INVERSION Y FIDEICOMISOS FUTURA, FUTURFID": "FUTURFID",
-        "ADMINISTRADORA DE FONDOS DE INVERSION Y FIDEICOMISOS FUTURA FUTURFID": "FUTURFID",
-        "HOPE ADMINISTRADORA DE FONDOS Y FIDEICOMISOS FIDUHOPE": "FIDUHOPE",
-        "MAXIMIZA ADMINISTRADORA DE FONDOS Y FIDEICOMISOS MAXFONDOS": "MAXFONDOS",
-        "PLUSFONDOS FIDUCIARIA": "PLUSFONDOS",
-        "VANGUARDIA ADMINISTRADORA DE FONDOS Y FIDEICOMISOS VANGUARDFONDOS": "VANGUARDFONDOS",
-    }
-    for patron, corto in MAPEO_NOMBRES.items():
-        if patron in nombre_upper:
-            return corto
-    nombre = nombre_upper
-    nombre = re.split(r"\s+ADMINISTRADORA\s+DE\s+FONDOS", nombre)[0]
-    nombre = re.sub(r"\s+S\.?\s*A\.?\s*$", "", nombre)
-    nombre = nombre.strip()
-    return nombre if nombre else nombre_upper
+    """Reglas de normalización de nombre de administradora."""
+    if "FIDEVAL" in nombre_upper:
+        return "FIDEVAL"
+    if "FIDUCIA " in nombre_upper and "ATLANT" not in nombre_upper:
+        return "FIDUCIA"
+    if "GENESIS" in nombre_upper:
+        return "AFP GENESIS"
+    if "AFPV" in nombre_upper:
+        return "AFPV"
+    if "CAPITALIUM" in nombre_upper:
+        return "CAPITALIUM"
+    if "SMARTFONDOS" in nombre_upper:
+        return "SMARTFONDOS"
+    if "PLUSFONDOS" in nombre_upper:
+        return "PLUSFONDOS"
+    if "MAXIMIZA" in nombre_upper or "MAXFONDOS" in nombre_upper:
+        return "MAXIMIZA"
+    if "ANEFI" in nombre_upper:
+        return "ANEFI"
+    if "VANGUARD" in nombre_upper:
+        return "VANGUARDIA"
+    if "ADMUNIFONDOS" in nombre_upper:
+        return "ADMUNIFONDOS"
+    if "GENERATRUST" in nombre_upper:
+        return "GENERATRUST"
+    if "HOPE" in nombre_upper or "FIDUHOPE" in nombre_upper:
+        return "HOPE"
+    if "ATLANT" in nombre_upper or "FIDUTLAN" in nombre_upper:
+        return "FIDUTLAN"
+    if "ZION" in nombre_upper:
+        return "ZION"
+    if "FUTURA" in nombre_upper:
+        return "FUTURA"
+    if "FINNOVARE" in nombre_upper:
+        return "FINNOVARE"
+    return nombre_upper[:30]
 
+
+def _nombre_corto_fondo(nombre_fondo: str) -> str:
+    """Nombre corto del fondo para display en filas de detalle."""
+    if not isinstance(nombre_fondo, str) or not nombre_fondo.strip():
+        return "(sin nombre)"
+    n = nombre_fondo.strip()
+    # Quitar prefijo largo "FONDO DE INVERSION ADMINISTRADO"
+    for prefijo in [
+        "FONDO ADMINISTRADO DE INVERSION",
+        "FONDO ADMINISTRADO DE INVERSIÓN",
+        "FONDO DE INVERSION ADMINISTRADO",
+        "FONDO DE INVERSIÓN ADMINISTRADO",
+        "FONDO DE INVERSION COLECTIVO",
+        "FONDO DE INVERSIÓN COLECTIVO",
+        "FONDO COLECTIVO DE INVERSION",
+        "FONDO COLECTIVO DE INVERSIÓN",
+        "FONDO DE INVERSION",
+        "FONDO DE INVERSIÓN",
+    ]:
+        if n.upper().startswith(prefijo):
+            n = n[len(prefijo):].strip()
+            # Quitar comillas simples/dobles al inicio
+            if n.startswith("'") or n.startswith('"'):
+                n = n[1:]
+            if n.endswith("'") or n.endswith('"'):
+                n = n[:-1]
+            break
+    # Capitalizar
+    if n.isupper():
+        n = n.title()
+    return n.strip() if n.strip() else "(sin nombre)"
+
+
+# ===========================================================================
+# FUNCIONES DE FECHAS
+# ===========================================================================
 
 def fecha_mas_cercana_antes(fechas, objetivo):
-    """Encontrar la fecha disponible mas cercana <= objetivo."""
-    candidatas = [f for f in fechas if f <= objetivo]
-    return max(candidatas) if candidatas else None
+    """Encontrar la fecha más cercana anterior a 'objetivo'."""
+    anteriores = [f for f in fechas if f < objetivo]
+    return max(anteriores) if anteriores else None
 
 
 def determinar_fechas_referencia(fechas_sorted):
-    """Determinar fechas de referencia para variaciones.
+    """Determinar fechas de referencia para variaciones."""
+    if not fechas_sorted:
+        return None, None, None, None
 
-    Returns:
-        tuple: (fecha_ref, fecha_prev, fecha_mes_ant, fecha_anio_ant)
-    """
-    if len(fechas_sorted) < 2:
-        fr = fechas_sorted[-1] if fechas_sorted else None
-        return fr, None, None, None
+    fecha_ref = fechas_sorted[-1]
+    fecha_prev = fechas_sorted[-2] if len(fechas_sorted) >= 2 else None
 
-    fecha_ref = fechas_sorted[-2]
-    fecha_prev = fechas_sorted[-3] if len(fechas_sorted) >= 3 else None
-
-    yr, mn = fecha_ref.year, fecha_ref.month
-    if mn == 1:
-        target_mes = pd.Timestamp(yr - 1, 12, 31)
+    # Mes anterior: último día del mes anterior
+    mes_ref = fecha_ref.month
+    anio_ref = fecha_ref.year
+    if mes_ref == 1:
+        mes_ant, anio_ant_m = 12, anio_ref - 1
     else:
-        ultimo_dia = calendar.monthrange(yr, mn - 1)[1]
-        target_mes = pd.Timestamp(yr, mn - 1, ultimo_dia)
-    fecha_mes_ant = fecha_mas_cercana_antes(fechas_sorted, target_mes)
+        mes_ant, anio_ant_m = mes_ref - 1, anio_ref
 
-    target_anio = pd.Timestamp(yr - 1, 12, 31)
-    fecha_anio_ant = fecha_mas_cercana_antes(fechas_sorted, target_anio)
+    fechas_mes_ant = [
+        f for f in fechas_sorted
+        if f.month == mes_ant and f.year == anio_ant_m
+    ]
+    fecha_mes_ant = max(fechas_mes_ant) if fechas_mes_ant else None
 
-    log.info("  Fechas referencia para variaciones:")
-    log.info(f"    fecha_ref       = {fecha_ref.strftime('%d/%m/%Y')}")
-    log.info(
-        f"    fecha_prev (dia)= "
-        f"{fecha_prev.strftime('%d/%m/%Y') if fecha_prev else 'N/D'}"
-    )
-    log.info(
-        f"    fecha_mes_ant   = "
-        f"{fecha_mes_ant.strftime('%d/%m/%Y') if fecha_mes_ant else 'N/D'}"
-    )
-    log.info(
-        f"    fecha_anio_ant  = "
-        f"{fecha_anio_ant.strftime('%d/%m/%Y') if fecha_anio_ant else 'N/D'}"
-    )
+    # Año anterior: último día de diciembre del año anterior
+    fechas_dic_ant = [
+        f for f in fechas_sorted
+        if f.month == 12 and f.year == anio_ref - 1
+    ]
+    fecha_anio_ant = max(fechas_dic_ant) if fechas_dic_ant else None
 
     return fecha_ref, fecha_prev, fecha_mes_ant, fecha_anio_ant
 
 
-# ---------------------------------------------------------------------------
-# LECTURA DE DATOS DEL CONSOLIDADO
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# FUNCIONES DE LECTURA DE DATOS
+# ===========================================================================
 
 def leer_hoja_consolidado(ruta: Path, nombre_hoja: str) -> pd.DataFrame | None:
-    """Leer hoja del consolidado detectando encabezados reales.
-
-    Los Excel del SCVS tienen filas de titulo antes de las columnas reales.
-    La consolidacion preserva esas filas como datos. Este metodo:
-      1) Lee con header=None
-      2) Busca la fila que contiene "Fecha" (encabezados reales)
-      3) Filtra filas de titulo/encabezado repetidos via pd.to_datetime
-    """
-    df_raw = pd.read_excel(
-        ruta, sheet_name=nombre_hoja, header=None, engine="openpyxl"
-    )
-    if df_raw.empty or len(df_raw) < 3:
-        log.warning(f"Hoja '{nombre_hoja}' vacia o muy pequena")
+    """Leer una hoja del consolidado con detección inteligente de headers."""
+    try:
+        df_raw = pd.read_excel(ruta, sheet_name=nombre_hoja, header=None,
+                               engine="openpyxl")
+    except Exception as e:
+        log.warning(f"  Error leyendo hoja '{nombre_hoja}': {e}")
         return None
 
-    log.info(f"Lectura cruda: {len(df_raw)} filas x {len(df_raw.columns)} cols")
+    if df_raw.empty:
+        return None
 
-    # Buscar fila de encabezados reales
-    header_idx = None
-    for idx in range(min(100, len(df_raw))):
-        fila = df_raw.iloc[idx]
-        textos = [str(v).strip().lower() for v in fila if pd.notna(v)]
-        if any("fecha" in t for t in textos):
-            celdas = sum(
-                1 for v in fila
-                if pd.notna(v) and str(v).strip() != ""
-                and str(v).strip().lower() != "nan"
-            )
-            if celdas >= 5:
-                header_idx = idx
+    # Buscar fila de encabezado (primera fila con "fecha" en alguna columna)
+    header_row = None
+    for i in range(min(20, len(df_raw))):
+        for j in range(min(10, df_raw.shape[1])):
+            val = str(df_raw.iloc[i, j]).lower().strip()
+            if "fecha" in val:
+                header_row = i
                 break
-
-    if header_idx is None:
-        log.warning(f"No se encontro fila de encabezados en '{nombre_hoja}'")
-        return None
-
-    log.info(f"Encabezados reales en fila {header_idx}")
-
-    # Construir nombres de columna
-    encabezados = []
-    for i, v in enumerate(df_raw.iloc[header_idx]):
-        if pd.notna(v) and str(v).strip() and str(v).strip().lower() != "nan":
-            encabezados.append(str(v).strip())
-        else:
-            encabezados.append(f"col_{i}")
-    encabezados[0] = "ARCHIVO_ORIGEN"
-
-    log.info(f"Columnas: {encabezados}")
-
-    # Datos despues de la fila de encabezados
-    df = df_raw.iloc[header_idx + 1:].copy()
-    df.columns = encabezados
-    df = df.reset_index(drop=True)
-
-    # Columna de fecha
-    col_fecha = None
-    for c in encabezados:
-        if "fecha" in c.lower():
-            col_fecha = c
+        if header_row is not None:
             break
-    if col_fecha is None:
+
+    if header_row is None:
+        log.warning(f"  No se encontró fila de encabezado en '{nombre_hoja}'")
         return None
 
-    # Filtrar filas de titulo/encabezado repetidos
-    filas_antes = len(df)
-    # Formato explícito YYYY/MM/DD — NO usar dayfirst=True porque
-    # intercambia día↔mes cuando día ≤ 12 en formato ISO-like.
-    df[col_fecha] = pd.to_datetime(
-        df[col_fecha], format="%Y/%m/%d %H:%M:%S", errors="coerce"
-    )
-    df = df.dropna(subset=[col_fecha]).reset_index(drop=True)
-    log.info(
-        f"Datos validos: {len(df)} filas "
-        f"(eliminadas {filas_antes - len(df)} no-dato)"
-    )
+    df = pd.read_excel(ruta, sheet_name=nombre_hoja, header=header_row,
+                       engine="openpyxl")
+    df.columns = [str(c).strip() for c in df.columns]
+
+    # Eliminar filas vacías
+    df = df.dropna(how="all")
+
+    # Detectar columna de archivo origen
+    col_archivo = None
+    for c in df.columns:
+        if "archivo" in c.lower() or "origin" in c.lower() or "file" in c.lower():
+            col_archivo = c
+            break
+    if col_archivo is None:
+        for c in df.columns:
+            if df[c].dtype == object:
+                sample = df[c].dropna().head(5).tolist()
+                if any(".xlsx" in str(s) or ".csv" in str(s) for s in sample):
+                    col_archivo = c
+                    break
+    if col_archivo:
+        df = df.rename(columns={col_archivo: "ARCHIVO_ORIGEN"})
+    else:
+        df["ARCHIVO_ORIGEN"] = ""
+
+    # Columna fecha: parsear
+    for c in df.columns:
+        if "fecha" in c.lower():
+            df[c] = pd.to_datetime(df[c], errors="coerce")
+            break
 
     return df
 
 
 def buscar_columna_metrica(columnas: list, keywords: list,
                            excluir: list | None = None) -> str | None:
-    """Buscar columna por keywords, opcionalmente excluyendo otras."""
-    candidatas = []
-    for col in columnas:
-        cl = col.lower()
-        if any(kw.lower() in cl for kw in keywords):
-            if excluir and any(ex.lower() in cl for ex in excluir):
-                continue
-            candidatas.append(col)
-
-    if not candidatas:
-        return None
-
-    for pref in ["total", "neto", "num"]:
-        for c in candidatas:
-            if pref in c.lower():
+    """Buscar columna por keywords con exclusiones opcionales."""
+    excluir = excluir or []
+    for c in columnas:
+        cl = c.lower()
+        if any(kw in cl for kw in keywords):
+            if not any(ex in cl for ex in excluir):
                 return c
-
-    return candidatas[0]
+    return None
 
 
 def limpiar_nombre_hoja(nombre: str) -> str:
-    """Limpiar nombre para hoja Excel (max 31 chars, sin chars invalidos)."""
-    for c in ["\\", "/", "*", "?", ":", "[", "]"]:
-        nombre = nombre.replace(c, "_")
+    """Limpiar nombre de hoja Excel (máx 31 chars)."""
+    nombre = nombre.replace("/", "-").replace("\\", "-")
+    nombre = nombre.replace("[", "(").replace("]", ")")
+    nombre = nombre.replace("*", "").replace("?", "")
+    nombre = nombre.replace(":", "-")
     return nombre[:31]
 
 
-# ---------------------------------------------------------------------------
-# FORMATO EXCEL
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# FUNCIONES DE FORMATO EXCEL
+# ===========================================================================
 
 def escribir_encabezado(workbook, ws, total_cols: int,
                         fecha_ref_str: str, titulo_hoja: str,
                         logo_path: Path | None = None) -> None:
-    """Escribir encabezado institucional Fideval — diseño limpio.
-
-    Estructura:
-      Fila 0: [LOGO]  FIDEVAL S.A.
-      Fila 1: [LOGO]  Administradora de Fondos y Fideicomisos
-      Fila 2: [LOGO]  {titulo_hoja} · Datos al {fecha} · Fuente: SCVS
-      Fila 3: ───── separador azul ─────
-    """
-    last_col = max(total_cols, 6)
-
-    # --- Franja superior azul (fila 0) ---
+    """Escribir encabezado institucional (3 filas + separador)."""
+    # Formatos
     fmt_empresa = workbook.add_format({
-        "bold": True, "font_size": 16, "font_color": "#FFFFFF",
-        "bg_color": AZUL_FIDEVAL,
-        "valign": "vcenter", "align": "left",
+        "bold": True, "font_size": 16, "font_color": AZUL_FIDEVAL,
+        "valign": "vcenter",
     })
     fmt_subtitulo = workbook.add_format({
-        "font_size": 11, "font_color": "#B4C7E7",
-        "bg_color": AZUL_FIDEVAL,
-        "valign": "vcenter", "align": "left", "italic": True,
+        "bold": True, "font_size": 10, "font_color": AZUL_MEDIO,
+        "valign": "vcenter",
     })
     fmt_info = workbook.add_format({
-        "font_size": 10, "font_color": "#667085",
-        "valign": "vcenter", "align": "left",
-        "bg_color": "#F0F4F8",
+        "font_size": 9, "font_color": "#667085", "valign": "vcenter",
     })
     fmt_separador = workbook.add_format({
         "bottom": 3, "bottom_color": AZUL_MEDIO,
-        "bg_color": "#F0F4F8",
     })
-    # Relleno azul para celdas vacías en filas 0-1
-    fmt_bg_azul = workbook.add_format({"bg_color": AZUL_FIDEVAL})
-    fmt_bg_info = workbook.add_format({"bg_color": "#F0F4F8"})
+    fmt_bg_info = workbook.add_format({
+        "bg_color": "#FFFFFF",
+    })
 
-    ws.set_row(0, 32)
-    ws.set_row(1, 20)
-    ws.set_row(2, 20)
-    ws.set_row(3, 4)
+    last_col = total_cols
+    ws.set_row(0, 36)
+    ws.set_row(1, 18)
+    ws.set_row(2, 16)
 
-    # Rellenar fondo azul en toda la fila 0 y 1
     for c in range(last_col + 1):
-        ws.write(0, c, "", fmt_bg_azul)
-        ws.write(1, c, "", fmt_bg_azul)
+        ws.write(0, c, "", fmt_bg_info)
+        ws.write(1, c, "", fmt_bg_info)
         ws.write(2, c, "", fmt_bg_info)
 
     if logo_path and logo_path.exists():
@@ -591,7 +519,7 @@ def escribir_encabezado(workbook, ws, total_cols: int,
         if logo_path:
             log.warning(f"  Logo no encontrado: {logo_path}")
 
-    merge_end = min(last_col, 12)  # No mergear 2978 columnas
+    merge_end = min(last_col, 12)
 
     if merge_end >= 2:
         ws.merge_range(0, 1, 0, merge_end, "FIDEVAL S.A.", fmt_empresa)
@@ -622,16 +550,11 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
                          header_offset: int = 0) -> None:
     """Formato visual moderno: fechas + variaciones + MS%.
 
-    Diseño:
-      - Encabezado azul oscuro con tipografía blanca
-      - Filas admin: fondo gris suave, bold
-      - Filas categoría: agrupadas (outline), indent, fondo alterno
-      - Fila TOTAL: azul oscuro sólido
-      - Variaciones: verde/rojo con flechas
-      - Market Share: verde suave
-      - Freeze panes: col 0 (Administradora) + fila header
-      - Sub-filas colapsables (Excel outline groups)
-      - Gridlines ocultas, bordes sutiles
+    Tipos de fila: admin, categoria, fondo, total
+    - admin: fondo gris azulado, bold
+    - categoria: agrupada (outline level 1), indent, fondo alterno
+    - fondo: agrupada (outline level 2), indent mayor, fuente pequeña
+    - total: azul oscuro sólido
     """
     workbook = writer.book
     ws = writer.sheets[nombre_hoja]
@@ -640,20 +563,22 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
     num_fmt_data = "#,##0.00" if es_patrimonio else "#,##0"
 
     # === PALETA ===
-    _AO = AZUL_FIDEVAL       # #1F3864 azul oscuro
-    _AM = AZUL_MEDIO         # #2E75B6 azul medio
-    _BG1 = "#FFFFFF"          # fondo fila par
-    _BG2 = "#F5F7FA"          # fondo fila impar (gris muy suave)
-    _BG_ADMIN = "#E8EDF3"     # fondo fila admin
-    _BG_CAT = "#F9FAFB"       # fondo fila categoría
-    _BORDE = "#E4E7EC"        # borde sutil
-    _GRIS_T = "#344054"       # texto gris
-    _GRIS_S = "#667085"       # texto gris suave (categorías)
-    _VERDE = "#12B76A"        # positivo
-    _ROJO = "#F04438"         # negativo
-    _VERDE_BG = "#ECFDF3"     # fondo verde suave
-    _ROJO_BG = "#FEF3F2"      # fondo rojo suave
-    _VERDE_MS = "#E8F5E9"     # fondo market share
+    _AO = AZUL_FIDEVAL
+    _AM = AZUL_MEDIO
+    _BG1 = "#FFFFFF"
+    _BG2 = "#F5F7FA"
+    _BG_ADMIN = "#E8EDF3"
+    _BG_CAT = "#F9FAFB"
+    _BG_FONDO = "#FFFFFF"
+    _BORDE = "#E4E7EC"
+    _GRIS_T = "#344054"
+    _GRIS_S = "#667085"
+    _GRIS_F = "#98A2B3"  # para fondos individuales
+    _VERDE = "#12B76A"
+    _ROJO = "#F04438"
+    _VERDE_BG = "#ECFDF3"
+    _ROJO_BG = "#FEF3F2"
+    _VERDE_MS = "#E8F5E9"
 
     # === FORMATOS DE ENCABEZADO ===
     def _hdr(bg, fs=9):
@@ -671,7 +596,7 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
         "bottom": 1, "bottom_color": _AO,
     })
     fmt_header_var = _hdr(_AM, 8)
-    fmt_header_ms = _hdr("#2D6A4F", 8)  # verde oscuro elegante
+    fmt_header_ms = _hdr("#2D6A4F", 8)
 
     # === FORMATOS DE FILA ===
     def _cell(bg, font_c=_GRIS_T, bold=False, fs=9, nf=num_fmt_data,
@@ -686,17 +611,22 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
             props["indent"] = indent
         return workbook.add_format(props)
 
-    # --- Fila ADMIN (gris azulado suave) ---
+    # --- Fila ADMIN ---
     fmt_admin_lbl = _cell(_BG_ADMIN, _AO, bold=True, fs=10, nf="@",
                           align="left")
     fmt_admin_num = _cell(_BG_ADMIN, _GRIS_T, bold=True, fs=9)
 
-    # --- Fila CATEGORÍA (sutil, indentada) ---
+    # --- Fila CATEGORÍA ---
     fmt_cat_lbl = _cell(_BG_CAT, _GRIS_S, fs=9, nf="@", align="left",
                         indent=2)
     fmt_cat_num = _cell(_BG_CAT, _GRIS_S, fs=8)
 
-    # --- Fila TOTAL (azul oscuro sólido) ---
+    # --- Fila FONDO INDIVIDUAL ---
+    fmt_fondo_lbl = _cell(_BG_FONDO, _GRIS_F, fs=8, nf="@", align="left",
+                          indent=4)
+    fmt_fondo_num = _cell(_BG_FONDO, _GRIS_F, fs=7)
+
+    # --- Fila TOTAL ---
     fmt_total_lbl = workbook.add_format({
         "bold": True, "bg_color": _AO, "font_color": "#FFFFFF",
         "valign": "vcenter", "font_size": 10, "align": "left",
@@ -709,7 +639,7 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
         "top": 2, "top_color": _AO, "bottom": 2, "bottom_color": _AO,
     })
 
-    # === FORMATOS DE VARIACIÓN (flechas ▲/▼) ===
+    # === FORMATOS DE VARIACIÓN ===
     def _make_var_fmt(bg, font_c, bold=False, pct=False):
         if pct:
             nf = '"▲ "0.00%;"▼ "0.00%;"— "0.00%'
@@ -739,7 +669,6 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
     fmt_var_neg_pb = _make_var_fmt(_ROJO_BG, _ROJO, bold=True, pct=True)
     fmt_var_neu_pb = _make_var_fmt(_BG_ADMIN, "#667085", bold=True, pct=True)
 
-    # Total row variation formats
     fmt_var_total = workbook.add_format({
         "num_format": f'"▲ "{num_fmt_data};"▼ "{num_fmt_data};"— "{num_fmt_data}',
         "align": "center", "valign": "vcenter",
@@ -755,13 +684,21 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
         "top": 2, "top_color": _AO, "bottom": 2, "bottom_color": _AO,
     })
 
-    # Categoría variation formats (subtle)
+    # Categoría variation formats
     fmt_var_cat_pos = _make_var_fmt(_BG_CAT, "#52B788")
     fmt_var_cat_neg = _make_var_fmt(_BG_CAT, "#E76F51")
     fmt_var_cat_neu = _make_var_fmt(_BG_CAT, "#9E9E9E")
     fmt_var_cat_pos_p = _make_var_fmt(_BG_CAT, "#52B788", pct=True)
     fmt_var_cat_neg_p = _make_var_fmt(_BG_CAT, "#E76F51", pct=True)
     fmt_var_cat_neu_p = _make_var_fmt(_BG_CAT, "#9E9E9E", pct=True)
+
+    # Fondo variation formats (subtle)
+    fmt_var_fondo_pos = _make_var_fmt(_BG_FONDO, "#52B788")
+    fmt_var_fondo_neg = _make_var_fmt(_BG_FONDO, "#E76F51")
+    fmt_var_fondo_neu = _make_var_fmt(_BG_FONDO, "#D0D5DD")
+    fmt_var_fondo_pos_p = _make_var_fmt(_BG_FONDO, "#52B788", pct=True)
+    fmt_var_fondo_neg_p = _make_var_fmt(_BG_FONDO, "#E76F51", pct=True)
+    fmt_var_fondo_neu_p = _make_var_fmt(_BG_FONDO, "#D0D5DD", pct=True)
 
     # === FORMATOS MARKET SHARE ===
     fmt_ms = _cell(_VERDE_MS, "#2D6A4F", fs=9, nf="0.00%")
@@ -773,6 +710,7 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
     })
     fmt_ms_cat = _cell(_BG_CAT, "#52B788", fs=8, nf="0.00%")
     fmt_ms_admin = _cell(_BG_ADMIN, "#2D6A4F", bold=True, fs=9, nf="0.00%")
+    fmt_ms_fondo = _cell(_BG_FONDO, "#98A2B3", fs=7, nf="0.00%")
 
     # === HELPERS ===
     def _get_label_fmt(tipo):
@@ -780,6 +718,8 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
             return fmt_total_lbl
         elif tipo == "categoria":
             return fmt_cat_lbl
+        elif tipo == "fondo":
+            return fmt_fondo_lbl
         else:
             return fmt_admin_lbl
 
@@ -788,6 +728,8 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
             return fmt_total_num
         elif tipo == "categoria":
             return fmt_cat_num
+        elif tipo == "fondo":
+            return fmt_fondo_num
         else:
             return fmt_admin_num
 
@@ -811,10 +753,20 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
                 f = fmt_var_cat_pos if val > 0 else (
                     fmt_var_cat_neg if val < 0 else fmt_var_cat_neu
                 )
-        else:  # admin
-            bold = False
+        elif tipo == "fondo":
             if pd.isna(val):
-                f = fmt_var_neu_b if bold else fmt_var_neu
+                f = fmt_var_fondo_neu_p if is_pct else fmt_var_fondo_neu
+            elif is_pct:
+                f = fmt_var_fondo_pos_p if val > 0 else (
+                    fmt_var_fondo_neg_p if val < 0 else fmt_var_fondo_neu_p
+                )
+            else:
+                f = fmt_var_fondo_pos if val > 0 else (
+                    fmt_var_fondo_neg if val < 0 else fmt_var_fondo_neu
+                )
+        else:  # admin
+            if pd.isna(val):
+                f = fmt_var_neu_b
             elif is_pct:
                 f = fmt_var_pos_pb if val > 0 else (
                     fmt_var_neg_pb if val < 0 else fmt_var_neu_pb
@@ -831,7 +783,7 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
 
     # === ESCRIBIR ENCABEZADOS ===
     hdr_row = header_offset
-    ws.write(hdr_row, 0, "Administradora", fmt_header_lbl)
+    ws.write(hdr_row, 0, "Administradora / Producto", fmt_header_lbl)
 
     for j in range(n_fechas):
         col_val = df_final.columns[j]
@@ -858,6 +810,8 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
             ws.set_row(row_xl, 22)
         elif tipo == "total":
             ws.set_row(row_xl, 24)
+        elif tipo == "fondo":
+            ws.set_row(row_xl, 15)
         else:
             ws.set_row(row_xl, 17)
 
@@ -883,6 +837,8 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
                     mf = fmt_ms_bold
                 elif tipo == "categoria":
                     mf = fmt_ms_cat
+                elif tipo == "fondo":
+                    mf = fmt_ms_fondo
                 elif tipo == "admin":
                     mf = fmt_ms_admin
                 else:
@@ -896,17 +852,18 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
                 is_pct = (k % 2 == 1)
                 _write_var_cell(row_xl, col_xl, val, tipo, is_pct)
 
-    # === OUTLINE / AGRUPACIÓN de sub-filas ===
-    # Agrupar filas de categoría bajo su admin para colapsar/expandir
-    ws.outline_settings(True, False, False, False)  # symbols below=F
+    # === OUTLINE / AGRUPACIÓN ===
+    ws.outline_settings(True, False, False, False)
     for i in range(n_filas):
+        row_xl = i + 1 + header_offset
         if row_types[i] == "categoria":
-            row_xl = i + 1 + header_offset
             ws.set_row(row_xl, 17, None, {"level": 1, "hidden": False})
+        elif row_types[i] == "fondo":
+            ws.set_row(row_xl, 15, None, {"level": 2, "hidden": True})
 
     # === ANCHOS DE COLUMNA ===
-    ws.set_column(0, 0, 36)              # Administradora — más compacto
-    ws.set_column(1, n_fechas, 12)        # Fechas — más compactas
+    ws.set_column(0, 0, 40)
+    ws.set_column(1, n_fechas, 12)
     for k in range(len(extra_headers)):
         is_last = (k == len(extra_headers) - 1)
         ws.set_column(
@@ -915,23 +872,16 @@ def formatear_hoja_admin(writer, nombre_hoja: str,
         )
 
     # === FREEZE PANES ===
-    # Congelar: fila del header + columna de administradora
     ws.freeze_panes(header_offset + 1, 1)
-
-    # === HEADER HEIGHT ===
     ws.set_row(header_offset, 38)
-
-    # === OCULTAR GRIDLINES ===
     ws.hide_gridlines(2)
-
-    # === CONFIGURAR IMPRESIÓN ===
     ws.set_landscape()
-    ws.set_paper(9)  # A4
+    ws.set_paper(9)
     ws.fit_to_pages(1, 0)
 
 
 # ---------------------------------------------------------------------------
-# RESUMEN EJECUTIVO — GRAFICOS COMPETITIVOS
+# RESUMEN EJECUTIVO
 # ---------------------------------------------------------------------------
 
 def generar_hoja_resumen(writer, df_all: pd.DataFrame,
@@ -939,14 +889,7 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
                          fecha_ref, fecha_prev,
                          todas_fechas: list,
                          logo_path: Path | None = None) -> None:
-    """Crear hoja Resumen Ejecutivo con diseño profesional.
-
-    Secciones:
-      1. KPI Cards — Total Mercado, # Admins, # Fondos, Variación Día
-      2. Market Share — tabla ranking + gráfico doughnut
-      3. Composición por Categoría — tabla pivote + gráfico barras apiladas
-      4. Variación Diaria — tabla con colores condicionales
-    """
+    """Crear hoja Resumen Ejecutivo con diseño profesional."""
     if "PATRIMONIO" not in df_all.columns or fecha_ref is None:
         log.warning("  Sin datos suficientes para Resumen Ejecutivo")
         return
@@ -956,12 +899,11 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     ws = workbook.add_worksheet(ws_name)
     writer.sheets[ws_name] = ws
 
-    # Hoja auxiliar oculta para datos de pie charts (evita problemas con
-    # columnas ocultas que no renderizan en Excel Online / versiones antiguas)
+    # Hoja auxiliar oculta para datos de pie charts
     _AUX_SHEET = "_aux_charts"
     ws_aux = workbook.add_worksheet(_AUX_SHEET)
     ws_aux.hide()
-    _aux_row = 0  # cursor de escritura en la hoja auxiliar
+    _aux_row = 0
 
     fecha_ref_str = fecha_ref.strftime("%d/%m/%Y") if fecha_ref else "N/D"
 
@@ -1003,7 +945,7 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
 
     admins_orden = pat_admin.index.tolist()
 
-    # === PALETA DE COLORES ===
+    # === PALETA ===
     AZUL_OSCURO   = "#1F3864"
     AZUL_CORP     = "#2E75B6"
     AZUL_CLARO    = "#D6E4F0"
@@ -1015,19 +957,11 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     ROJO_KPI      = "#F04438"
     BLANCO        = "#FFFFFF"
 
-    # Colores para categorías (orden fijo)
     COLORES_CAT = [
-        "#2E75B6",  # Menos de 30 días — azul
-        "#4CAF50",  # 30 a 90 días — verde
-        "#FF9800",  # 90 a 180 días — naranja
-        "#9C27B0",  # 180 a 361 días — púrpura
-        "#E91E63",  # Más de 361 días — rosa
-        "#00BCD4",  # Fondo Cotizado — cian
-        "#795548",  # Fondo Colectivo — marrón
-        "#9E9E9E",  # Sin Clasificar — gris
+        "#2E75B6", "#4CAF50", "#FF9800", "#9C27B0", "#E91E63",
+        "#00BCD4", "#795548", "#9E9E9E",
     ]
 
-    # Colores para doughnut chart (top admins)
     COLORES_DOUGHNUT = [
         "#1F3864", "#2E75B6", "#4CAF50", "#FF9800", "#E91E63",
         "#00BCD4", "#9C27B0", "#795548", "#607D8B", "#F44336",
@@ -1036,7 +970,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     ]
 
     # === FORMATOS ===
-    # KPI
     fmt_kpi_titulo = workbook.add_format({
         "font_size": 9, "font_color": "#667085",
         "align": "center", "valign": "vcenter",
@@ -1053,8 +986,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     fmt_kpi_borde = workbook.add_format({
         "bottom": 2, "bottom_color": AZUL_CORP,
     })
-
-    # Secciones
     fmt_sec_titulo = workbook.add_format({
         "bold": True, "font_size": 13, "font_color": AZUL_OSCURO,
         "valign": "vcenter",
@@ -1062,8 +993,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     fmt_sec_linea = workbook.add_format({
         "bottom": 3, "bottom_color": AZUL_CORP,
     })
-
-    # Tabla headers
     fmt_th = workbook.add_format({
         "bold": True, "font_size": 9, "font_color": BLANCO,
         "bg_color": AZUL_OSCURO, "align": "center", "valign": "vcenter",
@@ -1077,13 +1006,9 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
         "bottom_color": AZUL_OSCURO,
     })
 
-    # Formato monetario en millones (MM)
     NUM_MM = '#,##0,, "MM"'
     NUM_MM_VAR = '+#,##0.00,, "MM";-#,##0.00,, "MM";0.00 "MM"'
 
-    # (Datos auxiliares de pie charts ahora en hoja oculta _aux_charts)
-
-    # Tabla datos — filas alternas
     def _fmt_row(bg: str, bold: bool = False, num: str = NUM_MM,
                  color: str = GRIS_TEXTO, align: str = "center"):
         return workbook.add_format({
@@ -1093,7 +1018,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
             "bottom": 1, "bottom_color": "#E4E7EC",
         })
 
-    # Fila par/impar
     fmt_d1_lbl = _fmt_row(BLANCO, bold=True, align="left")
     fmt_d1_num = _fmt_row(BLANCO, num=NUM_MM)
     fmt_d1_pct = _fmt_row(BLANCO, num="0.0%")
@@ -1101,7 +1025,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     fmt_d2_num = _fmt_row(GRIS_FONDO, num=NUM_MM)
     fmt_d2_pct = _fmt_row(GRIS_FONDO, num="0.0%")
 
-    # Fila FIDEVAL (destacada)
     fmt_fv_lbl = _fmt_row(AZUL_CLARO, bold=True, color=AZUL_OSCURO,
                           align="left")
     fmt_fv_num = _fmt_row(AZUL_CLARO, bold=True, color=AZUL_OSCURO,
@@ -1109,14 +1032,12 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     fmt_fv_pct = _fmt_row(AZUL_CLARO, bold=True, color=AZUL_OSCURO,
                           num="0.0%")
 
-    # Ranking badge
     fmt_rank = _fmt_row(BLANCO, bold=True, color="#667085", align="center")
     fmt_rank_alt = _fmt_row(GRIS_FONDO, bold=True, color="#667085",
                             align="center")
     fmt_rank_fv = _fmt_row(AZUL_CLARO, bold=True, color=AZUL_OSCURO,
                            align="center")
 
-    # Variación positiva / negativa (en MM)
     fmt_var_pos = workbook.add_format({
         "font_size": 9, "font_color": VERDE_KPI, "bg_color": BLANCO,
         "align": "center", "valign": "vcenter", "bold": True,
@@ -1178,7 +1099,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
         "bottom": 1, "bottom_color": "#E4E7EC",
     })
 
-    # Fila total
     fmt_total_lbl = workbook.add_format({
         "font_size": 10, "bold": True, "font_color": BLANCO,
         "bg_color": AZUL_OSCURO, "align": "left", "valign": "vcenter",
@@ -1200,7 +1120,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
         "bottom": 2, "bottom_color": AZUL_OSCURO,
     })
 
-    # Header categorías con color propio
     def _fmt_cat_header(color_bg: str):
         return workbook.add_format({
             "bold": True, "font_size": 8, "font_color": BLANCO,
@@ -1225,11 +1144,9 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     # ================================================================
     row = ENCABEZADO_FILAS + 1
 
-    # Títulos de KPI
     kpi_cols = [0, 3, 6, 9]
     kpi_titulos = ["TOTAL MERCADO", "ADMINISTRADORAS", "FONDOS ACTIVOS",
                    "VARIACIÓN DÍA"]
-    kpi_valores = [total_mercado, n_admins, n_fondos, var_total_dia]
 
     ws.set_row(row, 14)
     for i, (col, titulo) in enumerate(zip(kpi_cols, kpi_titulos)):
@@ -1237,13 +1154,9 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
 
     row += 1
     ws.set_row(row, 36)
-    # Total Mercado (USD millones)
     ws.merge_range(row, 0, row, 2, total_mercado, fmt_kpi_valor_usd)
-    # Num admins
     ws.merge_range(row, 3, row, 5, n_admins, fmt_kpi_valor)
-    # Num fondos
     ws.merge_range(row, 6, row, 8, n_fondos, fmt_kpi_valor)
-    # Variación día
     fmt_kpi_var = workbook.add_format({
         "font_size": 18, "bold": True,
         "font_color": VERDE_KPI if var_total_dia >= 0 else ROJO_KPI,
@@ -1253,13 +1166,12 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     ws.merge_range(row, 9, row, 11, var_total_dia, fmt_kpi_var)
 
     row += 1
-    # Línea separadora debajo de KPIs
     for c in range(total_cols_resumen + 1):
         ws.write(row, c, "", fmt_kpi_borde)
     row += 2
 
     # ================================================================
-    # SECCION 2: MARKET SHARE — ranking + gráfico doughnut
+    # SECCION 2: MARKET SHARE
     # ================================================================
     sec2_row = row
     ws.merge_range(row, 0, row, 5, "PARTICIPACIÓN DE MERCADO", fmt_sec_titulo)
@@ -1267,9 +1179,7 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
         ws.write(row + 1, c, "", fmt_sec_linea)
     row += 2
 
-    # Headers tabla
     ws.write(row, 0, "#", fmt_th)
-    ws.write(row, 1, "Administradora", fmt_th_left)
     ws.merge_range(row, 1, row, 2, "Administradora", fmt_th_left)
     ws.write(row, 3, "Patrimonio (MM)", fmt_th)
     ws.write(row, 4, "% Part.", fmt_th)
@@ -1278,7 +1188,7 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
 
     tbl1_start = row
     pct_acum = 0.0
-    ws.set_row(row - 1, 22)  # header height
+    ws.set_row(row - 1, 22)
 
     for i, admin in enumerate(admins_orden):
         val = pat_admin[admin]
@@ -1307,7 +1217,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
             ws.write_number(row, 5, pct_acum, p_fmt)
         row += 1
 
-    # Fila TOTAL
     ws.set_row(row, 22)
     ws.write(row, 0, "", fmt_total_lbl)
     ws.merge_range(row, 1, row, 2, "TOTAL MERCADO", fmt_total_lbl)
@@ -1317,7 +1226,7 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     tbl1_end = row - 1
     row += 1
 
-    # --- Gráfico Pie: Market Share ---
+    # --- Pie Chart Market Share ---
     chart_pie = workbook.add_chart({"type": "pie"})
     chart_pie.add_series({
         "name":       "Market Share",
@@ -1342,21 +1251,14 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     })
     chart_pie.set_size({"width": 460, "height": 360})
     chart_pie.set_style(26)
-    chart_pie.set_chartarea({
-        "border": {"none": True},
-        "fill": {"none": True},
-    })
-    chart_pie.set_plotarea({
-        "border": {"none": True},
-        "fill": {"none": True},
-    })
-    # Colocar a la derecha de la tabla
+    chart_pie.set_chartarea({"border": {"none": True}, "fill": {"none": True}})
+    chart_pie.set_plotarea({"border": {"none": True}, "fill": {"none": True}})
     ws.insert_chart(sec2_row + 2, 7, chart_pie, {"x_offset": 10})
 
     row += 1
 
     # ================================================================
-    # SECCION 3: COMPOSICIÓN POR CATEGORÍA DE PLAZO
+    # SECCION 3: COMPOSICIÓN POR CATEGORÍA
     # ================================================================
     row = max(row, sec2_row + 24) + 1
     sec3_row = row
@@ -1366,7 +1268,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
         ws.write(row + 1, c, "", fmt_sec_linea)
     row += 2
 
-    # Preparar pivot
     pivot_cat = pat_admin_cat.pivot_table(
         values="PATRIMONIO", index="GRUPO_ADMIN",
         columns="CATEGORIA", aggfunc="sum", fill_value=0,
@@ -1381,7 +1282,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     pivot_cat = pivot_cat.reindex(columns=all_cats, fill_value=0)
     pivot_cat = pivot_cat.reindex(admins_orden, fill_value=0)
 
-    # Headers: Admin | Cat1 | Cat2 | ... | Total
     ws.write(row, 0, "Administradora", fmt_th_left)
     for ci, cat in enumerate(all_cats):
         col_i = ci + 1
@@ -1414,7 +1314,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
         row += 1
     tbl2_end = row - 1
 
-    # Fila TOTAL categorías
     ws.set_row(row, 22)
     ws.write(row, 0, "TOTAL MERCADO", fmt_total_lbl)
     for ci, cat in enumerate(all_cats):
@@ -1423,8 +1322,7 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
     ws.write_number(row, len(all_cats) + 1, total_mercado, fmt_total_num)
     row += 1
 
-    # --- Gráfico: Pastel (Pie) por Categoría de Plazo ---
-    # Escribir datos auxiliares en hoja oculta _aux_charts
+    # --- Pie Chart por Categoría ---
     cats_con_datos = []
     for ci, cat in enumerate(all_cats):
         total_cat = pivot_cat[cat].sum()
@@ -1436,7 +1334,7 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
         ws_aux.write(pie_cat_aux_start + idx, 0, cat)
         ws_aux.write_number(pie_cat_aux_start + idx, 1, total_cat)
     pie_cat_aux_end = pie_cat_aux_start + len(cats_con_datos) - 1
-    _aux_row = pie_cat_aux_end + 2  # dejar espacio
+    _aux_row = pie_cat_aux_end + 2
 
     chart_pie_cat = workbook.add_chart({"type": "pie"})
     chart_pie_cat.add_series({
@@ -1451,10 +1349,8 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
             for item in cats_con_datos
         ],
         "data_labels": {
-            "percentage": True,
-            "category":   True,
-            "separator":  "\n",
-            "font":       {"size": 8, "color": GRIS_TEXTO},
+            "percentage": True, "category": True, "separator": "\n",
+            "font": {"size": 8, "color": GRIS_TEXTO},
         },
     })
     chart_pie_cat.set_title({
@@ -1466,17 +1362,11 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
         "font": {"size": 7, "color": GRIS_TEXTO},
     })
     chart_pie_cat.set_size({"width": 580, "height": 420})
-    chart_pie_cat.set_chartarea({
-        "border": {"none": True},
-        "fill":   {"none": True},
-    })
-    chart_pie_cat.set_plotarea({
-        "border": {"none": True},
-        "fill":   {"none": True},
-    })
-
+    chart_pie_cat.set_chartarea({"border": {"none": True}, "fill": {"none": True}})
+    chart_pie_cat.set_plotarea({"border": {"none": True}, "fill": {"none": True}})
     chart_pie_cat.set_style(26)
     ws.insert_chart(row + 1, 0, chart_pie_cat, {"x_offset": 15})
+
     row += 25
 
     # ================================================================
@@ -1493,7 +1383,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
             ws.write(row + 1, c, "", fmt_sec_linea)
         row += 2
 
-        # --- Preparar datos de variación por admin + categoría ---
         df_prev = df_all[df_all["FECHA"] == fecha_prev].copy()
         pat_prev_cat = None
         if not df_prev.empty:
@@ -1502,7 +1391,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
                 .groupby(["GRUPO_ADMIN", "CATEGORIA"])["PATRIMONIO"].sum()
             )
 
-        # Formato sub-fila categoría (indentada, sutil)
         fmt_cat_lbl_res = workbook.add_format({
             "font_size": 8, "font_color": "#667085", "bg_color": BLANCO,
             "align": "left", "valign": "vcenter", "italic": True,
@@ -1527,56 +1415,27 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
             "num_format": NUM_MM,
             "bottom": 1, "bottom_color": "#E4E7EC",
         })
-        fmt_cat_var_pos_r = workbook.add_format({
-            "font_size": 8, "font_color": VERDE_KPI, "bg_color": BLANCO,
-            "align": "center", "valign": "vcenter",
-            "num_format": NUM_MM_VAR,
-            "bottom": 1, "bottom_color": "#E4E7EC",
-        })
-        fmt_cat_var_neg_r = workbook.add_format({
-            "font_size": 8, "font_color": ROJO_KPI, "bg_color": BLANCO,
-            "align": "center", "valign": "vcenter",
-            "num_format": NUM_MM_VAR,
-            "bottom": 1, "bottom_color": "#E4E7EC",
-        })
-        fmt_cat_var_pos_a = workbook.add_format({
-            "font_size": 8, "font_color": VERDE_KPI, "bg_color": GRIS_FONDO,
-            "align": "center", "valign": "vcenter",
-            "num_format": NUM_MM_VAR,
-            "bottom": 1, "bottom_color": "#E4E7EC",
-        })
-        fmt_cat_var_neg_a = workbook.add_format({
-            "font_size": 8, "font_color": ROJO_KPI, "bg_color": GRIS_FONDO,
-            "align": "center", "valign": "vcenter",
-            "num_format": NUM_MM_VAR,
-            "bottom": 1, "bottom_color": "#E4E7EC",
-        })
-        fmt_cat_pct_pos_r = workbook.add_format({
-            "font_size": 8, "font_color": VERDE_KPI, "bg_color": BLANCO,
-            "align": "center", "valign": "vcenter",
-            "num_format": "+0.00%;-0.00%",
-            "bottom": 1, "bottom_color": "#E4E7EC",
-        })
-        fmt_cat_pct_neg_r = workbook.add_format({
-            "font_size": 8, "font_color": ROJO_KPI, "bg_color": BLANCO,
-            "align": "center", "valign": "vcenter",
-            "num_format": "+0.00%;-0.00%",
-            "bottom": 1, "bottom_color": "#E4E7EC",
-        })
-        fmt_cat_pct_pos_a = workbook.add_format({
-            "font_size": 8, "font_color": VERDE_KPI, "bg_color": GRIS_FONDO,
-            "align": "center", "valign": "vcenter",
-            "num_format": "+0.00%;-0.00%",
-            "bottom": 1, "bottom_color": "#E4E7EC",
-        })
-        fmt_cat_pct_neg_a = workbook.add_format({
-            "font_size": 8, "font_color": ROJO_KPI, "bg_color": GRIS_FONDO,
-            "align": "center", "valign": "vcenter",
-            "num_format": "+0.00%;-0.00%",
-            "bottom": 1, "bottom_color": "#E4E7EC",
-        })
 
-        # Encabezados de tabla
+        def _cat_var_fmt(is_alt, positive):
+            color = VERDE_KPI if positive else ROJO_KPI
+            bg = GRIS_FONDO if is_alt else BLANCO
+            return workbook.add_format({
+                "font_size": 8, "font_color": color, "bg_color": bg,
+                "align": "center", "valign": "vcenter",
+                "num_format": NUM_MM_VAR,
+                "bottom": 1, "bottom_color": "#E4E7EC",
+            })
+
+        def _cat_pct_fmt(is_alt, positive):
+            color = VERDE_KPI if positive else ROJO_KPI
+            bg = GRIS_FONDO if is_alt else BLANCO
+            return workbook.add_format({
+                "font_size": 8, "font_color": color, "bg_color": bg,
+                "align": "center", "valign": "vcenter",
+                "num_format": "+0.00%;-0.00%",
+                "bottom": 1, "bottom_color": "#E4E7EC",
+            })
+
         ws.write(row, 0, "#", fmt_th)
         ws.merge_range(row, 1, row, 2, "Administradora / Plazo", fmt_th_left)
         ws.write(row, 3, "Pat. Actual\n(MM)", fmt_th)
@@ -1591,7 +1450,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
         var_sorted = var_diaria.reindex(admins_orden)
         all_cats_list = list(CATEGORIAS_PLAZO) + [CATEGORIA_SIN_CLASIFICAR]
 
-        # Pre-indexar para lookups eficientes
         _pat_ref_idx = pat_admin_cat.set_index(["GRUPO_ADMIN", "CATEGORIA"])
 
         for i, admin in enumerate(admins_orden):
@@ -1603,7 +1461,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
             is_alt = i % 2 == 1
             ws.set_row(row, 20)
 
-            # --- Fila principal de la administradora ---
             if is_fv:
                 ws.write_number(row, 0, i + 1, fmt_rank_fv)
                 ws.merge_range(row, 1, row, 2, admin, fmt_fv_lbl)
@@ -1627,23 +1484,19 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
                 ws.write_number(row, 5, pct, p_fmt)
             row += 1
 
-            # --- Sub-filas por categoría de plazo ---
             for cat in all_cats_list:
-                # Patrimonio actual de esta admin+cat
                 cat_ref_val = 0.0
                 if (admin, cat) in _pat_ref_idx.index:
                     cat_ref_val = _pat_ref_idx.loc[(admin, cat), "PATRIMONIO"]
                     if hasattr(cat_ref_val, "__iter__"):
                         cat_ref_val = float(cat_ref_val.sum())
 
-                # Patrimonio anterior
                 cat_prev_val = 0.0
                 if pat_prev_cat is not None and (admin, cat) in pat_prev_cat.index:
                     cat_prev_val = float(pat_prev_cat.loc[(admin, cat)])
 
                 cat_var = cat_ref_val - cat_prev_val
 
-                # Solo mostrar si hay datos en alguno de los periodos
                 if cat_ref_val == 0 and cat_prev_val == 0:
                     continue
 
@@ -1651,15 +1504,10 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
 
                 ws.set_row(row, 16, None, {"level": 1, "hidden": False})
 
-                # Selección de formatos según fila par/impar
                 cl = fmt_cat_lbl_alt if is_alt else fmt_cat_lbl_res
                 cn = fmt_cat_num_alt if is_alt else fmt_cat_num_res
-                if cat_var >= 0:
-                    cv = fmt_cat_var_pos_a if is_alt else fmt_cat_var_pos_r
-                    cp = fmt_cat_pct_pos_a if is_alt else fmt_cat_pct_pos_r
-                else:
-                    cv = fmt_cat_var_neg_a if is_alt else fmt_cat_var_neg_r
-                    cp = fmt_cat_pct_neg_a if is_alt else fmt_cat_pct_neg_r
+                cv = _cat_var_fmt(is_alt, cat_var >= 0)
+                cp = _cat_pct_fmt(is_alt, cat_var >= 0)
 
                 ws.write(row, 0, "", cl)
                 ws.merge_range(row, 1, row, 2, f"  {cat}", cl)
@@ -1670,7 +1518,6 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
 
         tbl3_end = row - 1
 
-        # Fila TOTAL variación
         ws.set_row(row, 22)
         ws.write(row, 0, "", fmt_total_lbl)
         ws.merge_range(row, 1, row, 2, "TOTAL MERCADO", fmt_total_lbl)
@@ -1681,8 +1528,7 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
         ws.write_number(row, 5, pct_total, fmt_total_pct)
         row += 1
 
-        # --- Gráfico Pastel (Pie): Patrimonio por Administradora ---
-        # Escribir datos auxiliares en hoja oculta _aux_charts
+        # --- Pie Chart Patrimonio por Admin ---
         admins_con_pat = [(adm, pat_admin.get(adm, 0)) for adm in admins_orden
                           if pat_admin.get(adm, 0) > 0]
         pie_var_aux_start = _aux_row
@@ -1690,7 +1536,7 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
             ws_aux.write(pie_var_aux_start + idx, 0, adm)
             ws_aux.write_number(pie_var_aux_start + idx, 1, pat_val)
         pie_var_aux_end = pie_var_aux_start + len(admins_con_pat) - 1
-        _aux_row = pie_var_aux_end + 2  # dejar espacio
+        _aux_row = pie_var_aux_end + 2
 
         chart_pie_var = workbook.add_chart({"type": "pie"})
         chart_pie_var.add_series({
@@ -1706,10 +1552,8 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
                 for idx in range(len(admins_con_pat))
             ],
             "data_labels": {
-                "percentage": True,
-                "category":   True,
-                "separator":  "\n",
-                "font":       {"size": 7, "color": GRIS_TEXTO},
+                "percentage": True, "category": True, "separator": "\n",
+                "font": {"size": 7, "color": GRIS_TEXTO},
             },
         })
         chart_pie_var.set_title({
@@ -1724,46 +1568,39 @@ def generar_hoja_resumen(writer, df_all: pd.DataFrame,
             "font": {"size": 7, "color": GRIS_TEXTO},
         })
         chart_pie_var.set_size({"width": 580, "height": 420})
-        chart_pie_var.set_chartarea({
-            "border": {"none": True},
-            "fill":   {"none": True},
-        })
-        chart_pie_var.set_plotarea({
-            "border": {"none": True},
-            "fill":   {"none": True},
-        })
+        chart_pie_var.set_chartarea({"border": {"none": True}, "fill": {"none": True}})
+        chart_pie_var.set_plotarea({"border": {"none": True}, "fill": {"none": True}})
         chart_pie_var.set_style(26)
         ws.insert_chart(tbl3_start, 7, chart_pie_var, {"x_offset": 10})
 
-        # Outline settings
         ws.outline_settings(True, False, False, False)
 
     # ================================================================
     # CONFIGURACIÓN DE COLUMNAS
     # ================================================================
-    ws.set_column(0, 0, 5)       # #
-    ws.set_column(1, 2, 16)      # Administradora (merged)
-    ws.set_column(3, 3, 18)      # Patrimonio (MM)
-    ws.set_column(4, 5, 14)      # Var / %
-    ws.set_column(6, 6, 2)       # separador
-    ws.set_column(7, 12, 14)     # zona de gráficos
+    ws.set_column(0, 0, 5)
+    ws.set_column(1, 2, 16)
+    ws.set_column(3, 3, 18)
+    ws.set_column(4, 5, 14)
+    ws.set_column(6, 6, 2)
+    ws.set_column(7, 12, 14)
 
-    ws.hide_gridlines(2)  # Ocultar líneas de cuadrícula
+    ws.hide_gridlines(2)
     ws.set_landscape()
-    ws.set_paper(9)  # A4
+    ws.set_paper(9)
     ws.fit_to_pages(1, 0)
 
     log.info("  Hoja Resumen Ejecutivo creada con diseño profesional")
 
 
 # ---------------------------------------------------------------------------
-# FUNCION PRINCIPAL
+# FUNCIÓN PRINCIPAL
 # ---------------------------------------------------------------------------
 
 def generar_reporte_visual() -> str | None:
-    """Generar reporte por administradora + categoría + variaciones + MS%."""
+    """Generar reporte por administradora + categoría + fondo + variaciones."""
     log.info("=" * 70)
-    log.info("REPORTE VISUAL — Administradora + Categoría de Plazo")
+    log.info("REPORTE VISUAL — Admin → Categoría → Fondo Individual")
     log.info(f"Admin principal: {ADMIN_PRINCIPAL}")
     log.info(f"Categorías: {CATEGORIAS_PLAZO}")
     log.info("=" * 70)
@@ -1785,6 +1622,39 @@ def generar_reporte_visual() -> str | None:
 
     # --- Cargar clasificación CSV ---
     mapeo_csv = cargar_clasificacion_csv(OUTPUT_DIR)
+
+    # --- Cargar características CSV (nuevo: nombres completos + datos) ---
+    df_caract = cargar_caracteristicas_csv(OUTPUT_DIR)
+    mapeo_nombre_fondo = {}   # RUC → nombre corto del fondo
+    mapeo_permanencia = {}    # RUC → permanencia en días
+    if df_caract is not None:
+        for _, row_c in df_caract.iterrows():
+            ruc = str(row_c.get("ruc", "")).strip()
+            if not ruc:
+                continue
+            # Mapear categoría desde características si no está en CSV
+            cat_raw = str(row_c.get("categoria_plazo", "")).strip()
+            cat_mapped = MAPEO_CODIGO_CATEGORIA.get(cat_raw, cat_raw)
+            if ruc not in mapeo_csv and cat_mapped in CATEGORIAS_PLAZO:
+                mapeo_csv[ruc] = cat_mapped
+
+            # Nombre del fondo
+            nombre = str(row_c.get("nombre", "")).strip()
+            if nombre:
+                mapeo_nombre_fondo[ruc] = _nombre_corto_fondo(nombre)
+
+            # Permanencia
+            perm = row_c.get("permanencia_dias", "")
+            try:
+                mapeo_permanencia[ruc] = float(perm)
+            except (ValueError, TypeError):
+                pass
+
+        log.info(
+            f"  Características: {len(mapeo_nombre_fondo)} nombres, "
+            f"{len(mapeo_permanencia)} permanencias, "
+            f"{len(mapeo_csv)} categorías totales"
+        )
 
     # --- Leer hojas de datos ---
     xls = pd.ExcelFile(consolidado_path, engine="openpyxl")
@@ -1809,7 +1679,6 @@ def generar_reporte_visual() -> str | None:
             log.warning(f"Saltando hoja '{hoja}'")
             continue
 
-        # Detectar columna de fecha
         col_fecha = None
         for c in df.columns:
             if "fecha" in c.lower():
@@ -1819,14 +1688,12 @@ def generar_reporte_visual() -> str | None:
             log.warning(f"Sin columna de fecha en '{hoja}'")
             continue
 
-        # Detectar columna de PATRIMONIO
         col_pat = buscar_columna_metrica(list(df.columns), KW_PATRIMONIO)
         if col_pat:
             log.info(f"  Columna patrimonio: '{col_pat}'")
         else:
             log.warning(f"  No se encontro columna de patrimonio en '{hoja}'")
 
-        # Detectar columna de PARTICIPES
         col_par = buscar_columna_metrica(
             list(df.columns), KW_PARTICIPES, excluir=KW_PARTICIPES_EXCLUIR
         )
@@ -1838,19 +1705,13 @@ def generar_reporte_visual() -> str | None:
             )
             if col_par:
                 log.info(f"  Columna participes (fallback): '{col_par}'")
-            else:
-                log.warning(
-                    f"  No se encontro columna de participes en '{hoja}'"
-                )
 
         if col_pat is None and col_par is None:
             log.warning(f"Sin metricas utiles en '{hoja}'. Saltando.")
             continue
 
-        # Extraer RUC del nombre de archivo
         df["RUC"] = df["ARCHIVO_ORIGEN"].apply(extraer_ruc_de_archivo)
 
-        # Cruzar con catálogo para obtener administradora y nombre del fondo
         if catalogo is not None and "ruc" in catalogo.columns:
             cols_cat = ["ruc"]
             rename_map = {"ruc": "RUC"}
@@ -1881,10 +1742,8 @@ def generar_reporte_visual() -> str | None:
             df["ADMIN_ORIG"] = "Sin catalogo"
             df["NOMBRE_FONDO"] = ""
 
-        # Clasificar administradora
         df["GRUPO_ADMIN"] = df["ADMIN_ORIG"].apply(clasificar_administradora)
 
-        # Clasificar categoría de plazo (NUEVO SISTEMA)
         df["CATEGORIA"] = df.apply(
             lambda row: clasificar_fondo(
                 row.get("RUC", ""),
@@ -1894,33 +1753,25 @@ def generar_reporte_visual() -> str | None:
             axis=1,
         )
 
-        # Estadísticas de clasificación
-        fondos_unicos = df["RUC"].nunique()
-        distribucion = (
-            df.drop_duplicates("RUC")["GRUPO_ADMIN"]
-            .value_counts().to_dict()
+        # Nombre corto del fondo (prioridad: características CSV > catálogo)
+        df["NOMBRE_CORTO"] = df.apply(
+            lambda row: mapeo_nombre_fondo.get(
+                str(row.get("RUC", "")).strip(),
+                _nombre_corto_fondo(str(row.get("NOMBRE_FONDO", "")))
+            ),
+            axis=1,
         )
+
+        # Log
+        fondos_unicos = df["RUC"].nunique()
         log.info(f"  Fondos unicos: {fondos_unicos}")
-        log.info(f"  Distribución por grupo: {distribucion}")
 
-        # Log detallado de clasificación
-        for admin in df["GRUPO_ADMIN"].unique():
-            fondos_admin = df[df["GRUPO_ADMIN"] == admin].drop_duplicates("RUC")
-            if len(fondos_admin) > 0:
-                dist_cat = fondos_admin["CATEGORIA"].value_counts().to_dict()
-                log.info(f"    {admin} categorías: {dist_cat}")
-                for _, fondo in fondos_admin.iterrows():
-                    log.info(
-                        f"      {str(fondo.get('NOMBRE_FONDO', ''))[:50]:50s} "
-                        f"-> {fondo['CATEGORIA']}"
-                    )
-
-        # Construir DataFrame estandarizado
         resultado = pd.DataFrame()
         resultado["FECHA"] = df[col_fecha]
         resultado["GRUPO_ADMIN"] = df["GRUPO_ADMIN"]
         resultado["RUC"] = df["RUC"]
         resultado["CATEGORIA"] = df["CATEGORIA"]
+        resultado["NOMBRE_CORTO"] = df["NOMBRE_CORTO"]
 
         if col_pat:
             resultado["PATRIMONIO"] = pd.to_numeric(
@@ -1937,7 +1788,6 @@ def generar_reporte_visual() -> str | None:
         log.error("No se obtuvieron datos de ninguna hoja")
         return None
 
-    # --- Combinar todos los datos ---
     df_all = pd.concat(frames, ignore_index=True)
     total_fondos = df_all["RUC"].nunique()
     total_fechas = df_all["FECHA"].nunique()
@@ -1946,14 +1796,6 @@ def generar_reporte_visual() -> str | None:
     log.info(f"  Filas totales: {len(df_all):,}")
     log.info(f"  Fondos unicos: {total_fondos}")
     log.info(f"  Fechas unicas: {total_fechas}")
-    log.info(
-        f"  Distribución fondos por grupo: "
-        f"{df_all.drop_duplicates('RUC')['GRUPO_ADMIN'].value_counts().to_dict()}"
-    )
-    log.info(
-        f"  Distribución por categoría: "
-        f"{df_all.drop_duplicates('RUC')['CATEGORIA'].value_counts().to_dict()}"
-    )
     log.info(f"{'=' * 50}")
 
     # --- Métricas a generar ---
@@ -1996,15 +1838,9 @@ def generar_reporte_visual() -> str | None:
                 columns="FECHA",
                 aggfunc="sum",
             )
-            # Ordenar fechas cronológicamente (izquierda → derecha)
             pivot_admin = pivot_admin.sort_index(axis=1)
 
-            log.info(
-                f"  Pivot admin: {pivot_admin.shape[0]} admins x "
-                f"{pivot_admin.shape[1]} fechas"
-            )
-
-            # == PIVOT POR ADMINISTRADORA + CATEGORIA (sub-filas) ==
+            # == PIVOT POR ADMIN + CATEGORIA ==
             agrupado_cat = (
                 df_all
                 .dropna(subset=[col_metrica])
@@ -2021,26 +1857,42 @@ def generar_reporte_visual() -> str | None:
             if not pivot_cat.empty:
                 pivot_cat = pivot_cat.sort_index(axis=1)
 
-            # Mismas fechas en ambos pivots
+            # == PIVOT POR ADMIN + CATEGORIA + FONDO INDIVIDUAL ==
+            agrupado_fondo = (
+                df_all
+                .dropna(subset=[col_metrica])
+                .groupby(["GRUPO_ADMIN", "CATEGORIA", "RUC",
+                          "NOMBRE_CORTO", "FECHA"])[col_metrica]
+                .sum()
+                .reset_index()
+            )
+            pivot_fondo = agrupado_fondo.pivot_table(
+                values=col_metrica,
+                index=["GRUPO_ADMIN", "CATEGORIA", "RUC", "NOMBRE_CORTO"],
+                columns="FECHA",
+                aggfunc="sum",
+            )
+            if not pivot_fondo.empty:
+                pivot_fondo = pivot_fondo.sort_index(axis=1)
+
+            # Mismas fechas
             todas_fechas = pivot_admin.columns.tolist()
             if not pivot_cat.empty:
                 pivot_cat = pivot_cat.reindex(columns=todas_fechas)
+            if not pivot_fondo.empty:
+                pivot_fondo = pivot_fondo.reindex(columns=todas_fechas)
 
-            # Fechas de referencia
             fechas_sorted = sorted(todas_fechas)
             fecha_ref, fecha_prev, fecha_mes_ant, fecha_anio_ant = \
                 determinar_fechas_referencia(fechas_sorted)
 
-            # Guardar para Resumen Ejecutivo (usar de patrimonio)
             if es_patrimonio:
                 fecha_ref_global = fecha_ref
                 fecha_prev_global = fecha_prev
                 todas_fechas_global = todas_fechas
 
-            # --- Construir filas de la tabla ---
-            # TODAS las admins: FIDEVAL primero, luego por patrimonio desc
+            # --- Construir filas de la tabla (3 niveles) ---
             todas_admins = pivot_admin.index.tolist()
-            # Con orden cronológico, la fecha más reciente es el último elem
             ultima_fecha = todas_fechas[-1] if todas_fechas else None
 
             if ultima_fecha is not None:
@@ -2052,7 +1904,6 @@ def generar_reporte_visual() -> str | None:
             else:
                 admins_sorted = sorted(todas_admins)
 
-            # Fideval primero
             if ADMIN_PRINCIPAL in admins_sorted:
                 admins_sorted.remove(ADMIN_PRINCIPAL)
                 admins_sorted.insert(0, ADMIN_PRINCIPAL)
@@ -2062,41 +1913,91 @@ def generar_reporte_visual() -> str | None:
             rows_list = []
             row_names = []
             row_types = []
-            parent_admin_idx_map = {}
+            parent_admin_idx_map = {}  # cat/fondo_idx → admin_idx
+            parent_cat_idx_map = {}    # fondo_idx → cat_idx
 
             for admin in admins_sorted:
-                # Fila principal de la administradora (TOTAL admin)
                 admin_row_idx = len(rows_list)
                 rows_list.append(pivot_admin.loc[admin].values)
                 row_names.append(admin)
                 row_types.append("admin")
 
-                # Sub-filas por categoría de plazo
-                for cat in CATEGORIAS_PLAZO:
-                    if (
-                        not pivot_cat.empty
-                        and (admin, cat) in pivot_cat.index
-                    ):
-                        parent_admin_idx_map[len(rows_list)] = admin_row_idx
-                        rows_list.append(
-                            pivot_cat.loc[(admin, cat)].values
-                        )
-                        row_names.append(f"  {cat}")
-                        row_types.append("categoria")
-
-                # Sub-fila "Sin Clasificar"
+                # Sub-filas por categoría
+                cats_to_show = list(CATEGORIAS_PLAZO)
                 if (
                     not pivot_cat.empty
                     and (admin, CATEGORIA_SIN_CLASIFICAR) in pivot_cat.index
                 ):
-                    parent_admin_idx_map[len(rows_list)] = admin_row_idx
+                    cats_to_show.append(CATEGORIA_SIN_CLASIFICAR)
+
+                for cat in cats_to_show:
+                    if (
+                        pivot_cat.empty
+                        or (admin, cat) not in pivot_cat.index
+                    ):
+                        continue
+
+                    cat_row_idx = len(rows_list)
+                    parent_admin_idx_map[cat_row_idx] = admin_row_idx
                     rows_list.append(
-                        pivot_cat.loc[
-                            (admin, CATEGORIA_SIN_CLASIFICAR)
-                        ].values
+                        pivot_cat.loc[(admin, cat)].values
                     )
-                    row_names.append(f"  {CATEGORIA_SIN_CLASIFICAR}")
+                    row_names.append(f"  {cat}")
                     row_types.append("categoria")
+
+                    # Sub-sub-filas por fondo individual
+                    if not pivot_fondo.empty:
+                        # Fondos de esta admin + categoría
+                        try:
+                            fondos_en_cat = pivot_fondo.loc[admin, cat]
+                        except KeyError:
+                            fondos_en_cat = pd.DataFrame()
+
+                        if isinstance(fondos_en_cat, pd.Series):
+                            # Solo un fondo
+                            fondos_en_cat = fondos_en_cat.to_frame().T
+
+                        if not fondos_en_cat.empty and len(fondos_en_cat) > 0:
+                            # Ordenar por valor en última fecha (desc)
+                            if ultima_fecha in fondos_en_cat.columns:
+                                fondos_en_cat = fondos_en_cat.sort_values(
+                                    by=ultima_fecha, ascending=False
+                                )
+
+                            for idx_tuple in fondos_en_cat.index:
+                                if isinstance(idx_tuple, tuple):
+                                    ruc_f, nombre_f = idx_tuple
+                                else:
+                                    ruc_f = idx_tuple
+                                    nombre_f = mapeo_nombre_fondo.get(
+                                        str(ruc_f), str(ruc_f)
+                                    )
+
+                                fondo_row_idx = len(rows_list)
+                                parent_admin_idx_map[fondo_row_idx] = admin_row_idx
+                                parent_cat_idx_map[fondo_row_idx] = cat_row_idx
+
+                                fondo_vals = fondos_en_cat.loc[idx_tuple].values
+                                rows_list.append(fondo_vals)
+
+                                # Nombre con permanencia
+                                perm = mapeo_permanencia.get(str(ruc_f).strip(), None)
+                                perm_str = ""
+                                if perm is not None:
+                                    if perm < 30:
+                                        perm_str = f" ({int(perm)}d)"
+                                    elif perm < 365:
+                                        perm_str = f" ({int(perm)}d)"
+                                    else:
+                                        anios = perm / 365
+                                        if anios == int(anios):
+                                            perm_str = f" ({int(anios)}a)"
+                                        else:
+                                            perm_str = f" ({anios:.1f}a)"
+
+                                label = f"    · {nombre_f}{perm_str}"
+                                row_names.append(label)
+                                row_types.append("fondo")
 
             # TOTAL FONDOS
             total_values = pivot_admin.sum(axis=0).values
@@ -2108,7 +2009,6 @@ def generar_reporte_visual() -> str | None:
                 log.warning(f"  Sin datos para '{nombre_hoja}'")
                 continue
 
-            # DataFrame con columnas de fecha
             df_final = pd.DataFrame(
                 rows_list,
                 columns=todas_fechas,
@@ -2118,7 +2018,11 @@ def generar_reporte_visual() -> str | None:
 
             log.info(
                 f"  Tabla base: {df_final.shape[0]} filas x "
-                f"{n_fechas} fechas"
+                f"{n_fechas} fechas "
+                f"(admin: {sum(1 for t in row_types if t == 'admin')}, "
+                f"cat: {sum(1 for t in row_types if t == 'categoria')}, "
+                f"fondo: {sum(1 for t in row_types if t == 'fondo')}, "
+                f"total: {sum(1 for t in row_types if t == 'total')})"
             )
 
             # ========================================================
@@ -2127,7 +2031,6 @@ def generar_reporte_visual() -> str | None:
             extra_headers = []
 
             def _add_variation(fr, fp, label_short):
-                """Agregar variación absoluta + porcentual."""
                 if fr is None or fp is None:
                     return
                 if fr not in df_final.columns or fp not in df_final.columns:
@@ -2178,8 +2081,19 @@ def generar_reporte_visual() -> str | None:
 
                 if tipo == "total":
                     ms_values.append(1.0)
+                elif tipo == "fondo":
+                    # % del fondo dentro de su categoría padre
+                    cat_idx = parent_cat_idx_map.get(i)
+                    if cat_idx is not None:
+                        cat_val = df_final.iloc[cat_idx][fecha_ref]
+                        if pd.notna(cat_val) and cat_val != 0:
+                            ms_values.append(ref_val / cat_val)
+                        else:
+                            ms_values.append(np.nan)
+                    else:
+                        ms_values.append(np.nan)
                 elif tipo == "categoria":
-                    # Concentración: categoría / total admin padre
+                    # % de la categoría dentro de su admin padre
                     admin_idx = parent_admin_idx_map.get(i)
                     if admin_idx is not None:
                         admin_val = df_final.iloc[admin_idx][fecha_ref]
@@ -2190,7 +2104,7 @@ def generar_reporte_visual() -> str | None:
                     else:
                         ms_values.append(np.nan)
                 else:
-                    # Market share: admin / total mercado
+                    # admin: market share
                     if pd.notna(total_ref_val) and total_ref_val != 0:
                         ms_values.append(ref_val / total_ref_val)
                     else:
@@ -2217,14 +2131,12 @@ def generar_reporte_visual() -> str | None:
                 index=False,
             )
 
-            # Formato visual
             formatear_hoja_admin(
                 writer, nombre_hoja_limpio, df_final, es_patrimonio,
                 row_types, n_fechas, extra_headers, parent_admin_idx_map,
                 header_offset=ENCABEZADO_FILAS,
             )
 
-            # Encabezado institucional
             fecha_ref_str = (
                 fecha_ref.strftime("%d/%m/%Y") if fecha_ref else "N/D"
             )
@@ -2267,6 +2179,7 @@ def generar_reporte_visual() -> str | None:
                     "Archivo consolidado",
                     "Catálogo de fondos",
                     "CSV de clasificación",
+                    "CSV de características",
                     "Total fondos en datos",
                     "Total fechas en datos",
                     "Administradoras encontradas",
@@ -2280,6 +2193,7 @@ def generar_reporte_visual() -> str | None:
                     consolidado_path.name,
                     "Sí" if catalogo is not None else "No disponible",
                     "Sí" if mapeo_csv else "No (auto-detección)",
+                    "Sí" if df_caract is not None else "No disponible",
                     total_fondos,
                     total_fechas,
                     len(df_all["GRUPO_ADMIN"].unique()),
@@ -2302,7 +2216,7 @@ def generar_reporte_visual() -> str | None:
             })
             ws_info.write(
                 0, 0,
-                "REPORTE VISUAL — Administradora + Categoría + Variaciones",
+                "REPORTE VISUAL — Admin → Categoría → Fondo Individual",
                 fmt_titulo,
             )
             ws_info.set_column(0, 0, 40)
@@ -2371,12 +2285,19 @@ def generar_reporte_visual() -> str | None:
                         fondos_admin["CATEGORIA"] == cat
                     ]
                     if len(fondos_cat) > 0:
+                        # Listar nombres de fondos
+                        nombres = []
+                        for _, fondo_row in fondos_cat.iterrows():
+                            nc = fondo_row.get("NOMBRE_CORTO", "")
+                            if nc:
+                                nombres.append(nc)
+                        nombres_str = ", ".join(nombres) if nombres else ""
                         ws_info.write(
                             row_curr, 0, f"  {cat}", fmt_cat_det,
                         )
                         ws_info.write(
                             row_curr, 1,
-                            f"{len(fondos_cat)} fondos",
+                            f"{len(fondos_cat)} fondos: {nombres_str}",
                             fmt_fondos_info,
                         )
                         row_curr += 1
@@ -2396,13 +2317,20 @@ def generar_reporte_visual() -> str | None:
             notas = [
                 (
                     "Categorías de plazo",
-                    "Clasificación estandarizada por días: <30, 30-90, "
-                    "90-180, 180-361, >361, Cotizado, Colectivo. "
-                    "Aplica a TODAS las administradoras.",
+                    "Clasificación por días de permanencia del fondo: <30, "
+                    "30-90, 90-180, 180-361, >361, Cotizado, Colectivo. "
+                    "Fuente: caracteristicas_fondos.csv (scraping SCVS).",
+                ),
+                (
+                    "Desagregación por fondo",
+                    "Cada administradora muestra sus categorías de plazo, "
+                    "y dentro de cada categoría los fondos individuales "
+                    "(colapsados por defecto — expandir con +). "
+                    "El nombre muestra la permanencia en días/años.",
                 ),
                 (
                     "Var Día / Var Día %",
-                    "Variación diaria: penúltima fecha vs la anterior.",
+                    "Variación diaria: fecha referencia vs día anterior.",
                 ),
                 (
                     "Var Mes / Var Mes %",
@@ -2419,8 +2347,12 @@ def generar_reporte_visual() -> str | None:
                     "Market Share: patrimonio admin / total mercado.",
                 ),
                 (
-                    "% Part. (Sub-fila categoría)",
+                    "% Part. (Categoría)",
                     "Concentración: patrimonio categoría / total admin.",
+                ),
+                (
+                    "% Part. (Fondo)",
+                    "Peso del fondo dentro de su categoría.",
                 ),
                 (
                     "TOTAL FONDOS",
@@ -2428,14 +2360,12 @@ def generar_reporte_visual() -> str | None:
                 ),
                 (
                     "Resumen Ejecutivo",
-                    "Gráficos de barras horizontales para comparación "
-                    "competitiva por categoría de fondos.",
+                    "KPI Cards + Market Share + Composición por Categoría "
+                    "+ Variación Diaria con gráficos.",
                 ),
                 (
                     "Sin Clasificar",
-                    "Fondos que no pudieron ser clasificados "
-                    "automáticamente. Editar clasificacion_fondos_plazo.csv "
-                    "para asignar su categoría.",
+                    "Fondos sin permanencia detectada. Verificar en SCVS.",
                 ),
             ]
             fmt_nota_lbl = writer.book.add_format({
