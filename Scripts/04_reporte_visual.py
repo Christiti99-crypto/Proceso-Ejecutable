@@ -93,8 +93,11 @@ ADMIN_CONOCIDAS = [
 
 KW_PATRIMONIO = ["patrimonio", "valor_total", "total_patrimonio", "monto"]
 KW_PARTICIPES = ["participe", "partícipe", "aportante", "num_participes",
-                  "numero_participes"]
-KW_PARTICIPES_EXCLUIR = ["vari", "diferencia", "%", "pct"]
+                  "numero_participes", "cuotahabiente", "total de partícipes",
+                  "total de cuotahabientes"]
+KW_PARTICIPES_EXCLUIR = ["vari", "diferencia", "%", "pct", "nuevos",
+                          "retirados", "incremento", "rescate",
+                          "nuevos_participes", "nuevos participes"]
 
 ENCABEZADO_FILAS = 4
 
@@ -362,9 +365,29 @@ def encontrar_col_nombre_fondo(catalogo: pd.DataFrame) -> str | None:
 
 
 def extraer_ruc_de_archivo(nombre_archivo: str) -> str:
-    if not isinstance(nombre_archivo, str):
+    """Extrae el RUC de un nombre de archivo tipo rd_0992346124001.xlsx.
+
+    Formato esperado: rd_<RUC>.xlsx  →  retorna <RUC>.
+    Fallback: busca la parte numérica más larga (≥10 dígitos).
+    """
+    if not isinstance(nombre_archivo, str) or not nombre_archivo.strip():
         return ""
-    return nombre_archivo.split("_")[0].strip()
+    name = nombre_archivo.strip()
+    # Quitar extensión
+    for ext in (".xlsx", ".csv", ".xls"):
+        if name.lower().endswith(ext):
+            name = name[: -len(ext)]
+            break
+    # Quitar prefijo "rd_"
+    if name.lower().startswith("rd_"):
+        return name[3:]
+    # Fallback: buscar cadena numérica larga entre '_'
+    parts = name.split("_")
+    for p in parts:
+        if len(p) >= 10 and p.isdigit():
+            return p
+    # Último fallback: retornar nombre limpio
+    return name
 
 
 def _limpiar_nombre_admin(nombre_upper: str) -> str:
@@ -555,10 +578,19 @@ def leer_hoja_consolidado(ruta: Path, nombre_hoja: str) -> pd.DataFrame | None:
     )
 
     col_archivo = None
+    # (1) Buscar por keyword en nombre de columna
     for c in df.columns:
         if any(kw in c.lower() for kw in ("archivo", "origin", "file")):
             col_archivo = c
             break
+    # (2) Buscar si el NOMBRE de columna parece un archivo (rd_XXXX.xlsx)
+    if col_archivo is None:
+        for c in df.columns:
+            cn = str(c).strip()
+            if cn.lower().endswith((".xlsx", ".csv", ".xls")):
+                col_archivo = c
+                break
+    # (3) Buscar si los VALORES de la columna son nombres de archivo
     if col_archivo is None:
         for c in df.columns:
             if df[c].dtype == object:
@@ -579,13 +611,24 @@ def leer_hoja_consolidado(ruta: Path, nombre_hoja: str) -> pd.DataFrame | None:
 
 
 def buscar_columna_metrica(columnas, keywords, excluir=None):
+    """Busca la mejor columna que coincida con keywords, excluyendo las de excluir.
+
+    Prioriza columnas que contienen "total" sobre las demás.
+    """
     excluir = excluir or []
+    candidatas = []
     for c in columnas:
         cl = c.lower()
         if any(kw in cl for kw in keywords):
             if not any(ex in cl for ex in excluir):
-                return c
-    return None
+                candidatas.append(c)
+    if not candidatas:
+        return None
+    # Priorizar las que contienen "total"
+    for c in candidatas:
+        if "total" in c.lower():
+            return c
+    return candidatas[0]
 
 
 def limpiar_nombre_hoja(nombre: str) -> str:
@@ -1524,6 +1567,14 @@ def generar_reporte_visual() -> str | None:
 
         df["RUC"] = df["ARCHIVO_ORIGEN"].apply(extraer_ruc_de_archivo)
 
+        # Diagnóstico: RUCs extraídos
+        rucs_unicos = df["RUC"].nunique()
+        sample_rucs = df["RUC"].unique()[:5].tolist()
+        log.info(
+            f"  Hoja '{hoja}': {rucs_unicos} RUCs únicos extraídos, "
+            f"muestra: {sample_rucs}"
+        )
+
         if catalogo is not None and "ruc" in catalogo.columns:
             cols_cat = ["ruc"]
             rename = {"ruc": "RUC"}
@@ -1537,6 +1588,12 @@ def generar_reporte_visual() -> str | None:
             df = df.merge(cat, on="RUC", how="left")
             df["ADMIN_ORIG"]   = df.get("ADMIN_ORIG", pd.Series("Sin info")).fillna("Sin info")
             df["NOMBRE_FONDO"] = df.get("NOMBRE_FONDO", pd.Series("")).fillna("")
+            matched = df[df["ADMIN_ORIG"] != "Sin info"]["RUC"].nunique()
+            log.info(
+                f"  Hoja '{hoja}': {matched}/{rucs_unicos} RUCs matchearon "
+                f"con catálogo. Admins: "
+                f"{df['ADMIN_ORIG'].unique()[:5].tolist()}"
+            )
         else:
             df["ADMIN_ORIG"] = "Sin catalogo"
             df["NOMBRE_FONDO"] = ""
