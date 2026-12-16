@@ -750,7 +750,7 @@ def formatear_hoja_admin(writer, nombre_hoja, df_final, es_patrimonio,
     num_fmt = "#,##0.00" if es_patrimonio else "#,##0"
 
     _AO = AZUL_FIDEVAL; _AM = AZUL_MEDIO
-    _BG_ADMIN = "#F0F1F3"; _BG_CAT = "#F9FAFB"; _BG_FONDO = "#FFFFFF"
+    _BG_ADMIN = "#FFFFFF"; _BG_CAT = "#FFFFFF"; _BG_FONDO = "#FFFFFF"
     _BORDE = "#E4E7EC"
     _GRIS_T = "#344054"; _GRIS_S = "#667085"; _GRIS_F = "#98A2B3"
     _VERDE = "#12B76A"; _ROJO = "#F04438"
