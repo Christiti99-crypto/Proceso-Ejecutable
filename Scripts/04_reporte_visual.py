@@ -2115,9 +2115,9 @@ def generar_reporte_visual() -> str | None:
                             fondos_cat = fondos_cat.to_frame().T
 
                         if not fondos_cat.empty:
-                            if uf in fondos_cat.columns:
+                            if fecha_orden in fondos_cat.columns:
                                 fondos_cat = fondos_cat.sort_values(
-                                    by=uf, ascending=False)
+                                    by=fecha_orden, ascending=False)
 
                             for it in fondos_cat.index:
                                 if isinstance(it, tuple):
