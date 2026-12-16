@@ -232,10 +232,12 @@ jobs:
           python-version: "3.12"
 
       - name: Instalar dependencias
-        run: pip install -r requirements.txt
+        run: |
+          pip install -r requirements.txt
+          pip install openpyxl
 
       - name: Crear directorios de datos
-        run: mkdir -p "BDD Final/resumen_diario"
+        run: mkdir -p "BDD Final/resumen_diario" data/caracteristicas
 
       - name: Descargar consolidado
         uses: actions/download-artifact@v4
@@ -243,14 +245,14 @@ jobs:
           name: datos-consolidado
           path: BDD Final/resumen_diario/
 
-      # ─── Descargar clasificación actualizada del scraping ───
-      - name: Descargar clasificación actualizada
+      # ─── Descargar XLSX de características (fuente de verdad) ───
+      - name: Descargar características del scraping
         uses: actions/download-artifact@v4
         with:
           name: datos-caracteristicas
           path: ./
         continue-on-error: true
-        # Si scrape-caracteristicas falló, se usa el CSV del repo
+        # Si scrape-caracteristicas falló, se usa fallback por permanencia
 
       - name: Verificar archivos recibidos
         run: |
@@ -260,7 +262,17 @@ jobs:
           echo "=== Catalogo ==="
           find "BDD Final/resumen_diario/" -name "fondos_vigentes.csv" -ls
           echo ""
-          echo "=== Clasificación fondos ==="
+          echo "=== Características XLSX (fuente de verdad) ==="
+          if [ -f "data/caracteristicas/caracteristicas_fondos.xlsx" ]; then
+            echo "✓ ENCONTRADO: data/caracteristicas/caracteristicas_fondos.xlsx"
+            ls -la data/caracteristicas/caracteristicas_fondos.xlsx
+          else
+            echo "✗ NO encontrado en data/caracteristicas/"
+            echo "  Buscando en otras rutas..."
+            find . -name "caracteristicas_fondos.xlsx" 2>/dev/null || echo "  No encontrado en ninguna ruta"
+          fi
+          echo ""
+          echo "=== Clasificación CSV (fallback) ==="
           if [ -f "clasificacion_fondos_plazo.csv" ]; then
             REVISAR=$(grep -c "REVISAR" clasificacion_fondos_plazo.csv || echo "0")
             TOTAL=$(wc -l < clasificacion_fondos_plazo.csv)
