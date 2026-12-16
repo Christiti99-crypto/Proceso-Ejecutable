@@ -713,7 +713,7 @@ def escribir_encabezado(workbook, ws, total_cols, fecha_ref_str,
         "font_size": 9, "font_color": "#667085", "valign": "vcenter",
         "font_name": _FN,
     })
-    fmt_sep = workbook.add_format({"bottom": 3, "bottom_color": AZUL_MEDIO})
+    fmt_sep = workbook.add_format({"bottom": 3, "bottom_color": "#D0D5DD"})
     fmt_bg = workbook.add_format({"bg_color": "#FFFFFF"})
 
     for r in range(3):
@@ -759,7 +759,7 @@ def formatear_hoja_admin(writer, nombre_hoja, df_final, es_patrimonio,
     _BORDE = "#E4E7EC"
     _GRIS_T = "#344054"; _GRIS_S = "#667085"; _GRIS_F = "#98A2B3"
     _VERDE = "#12B76A"; _ROJO = "#F04438"
-    _VERDE_BG = "#ECFDF3"; _ROJO_BG = "#FEF3F2"; _VERDE_MS = "#E8F5E9"
+    _VERDE_BG = "#FFFFFF"; _ROJO_BG = "#FFFFFF"; _VERDE_MS = "#E8F5E9"
 
     # --- helpers para formatos ---
     _FN = FONT_INST
@@ -781,12 +781,13 @@ def formatear_hoja_admin(writer, nombre_hoja, df_final, es_patrimonio,
             p["indent"] = indent
         return workbook.add_format(p)
 
-    fmt_header     = _hdr(_AO, 9)
+    _HDR_BG = _GRIS_T                  # encabezados: gris oscuro (sin azul)
+    fmt_header     = _hdr(_HDR_BG, 9)
     fmt_header_lbl = workbook.add_format({
-        "bold": True, "font_color": "#FFF", "bg_color": _AO,
+        "bold": True, "font_color": "#FFF", "bg_color": _HDR_BG,
         "align": "left", "valign": "vcenter", "font_size": 10,
-        "bottom": 1, "bottom_color": _AO, "font_name": _FN})
-    fmt_header_var = _hdr(_AM, 8)
+        "bottom": 1, "bottom_color": _HDR_BG, "font_name": _FN})
+    fmt_header_var = _hdr(_GRIS_S, 8)
     fmt_header_ms  = _hdr("#2D6A4F", 8)
 
     # Admin: fondo BLANCO, texto gris oscuro (no azul)
@@ -796,15 +797,16 @@ def formatear_hoja_admin(writer, nombre_hoja, df_final, es_patrimonio,
     fmt_cat_num   = _cell(_BG_CAT, _GRIS_S, False, 8)
     fmt_fondo_lbl = _cell(_BG_FONDO, _GRIS_F, False, 8, "@", "left", 4)
     fmt_fondo_num = _cell(_BG_FONDO, _GRIS_F, False, 7)
+    _TOT_BG = _GRIS_T                  # totales: gris oscuro (sin azul)
     fmt_total_lbl = workbook.add_format({
-        "bold": True, "bg_color": _AO, "font_color": "#FFF",
+        "bold": True, "bg_color": _TOT_BG, "font_color": "#FFF",
         "valign": "vcenter", "font_size": 10, "align": "left",
-        "top": 2, "top_color": _AO, "bottom": 2, "bottom_color": _AO,
+        "top": 2, "top_color": _TOT_BG, "bottom": 2, "bottom_color": _TOT_BG,
         "font_name": _FN})
     fmt_total_num = workbook.add_format({
         "num_format": num_fmt, "align": "center", "valign": "vcenter",
-        "font_size": 10, "bold": True, "bg_color": _AO, "font_color": "#FFF",
-        "top": 2, "top_color": _AO, "bottom": 2, "bottom_color": _AO,
+        "font_size": 10, "bold": True, "bg_color": _TOT_BG, "font_color": "#FFF",
+        "top": 2, "top_color": _TOT_BG, "bottom": 2, "bottom_color": _TOT_BG,
         "font_name": _FN})
 
     # variación helpers
@@ -830,14 +832,14 @@ def formatear_hoja_admin(writer, nombre_hoja, df_final, es_patrimonio,
     vt  = workbook.add_format({
         "num_format": f'"▲ "{num_fmt};"▼ "{num_fmt};"— "{num_fmt}',
         "align": "center", "valign": "vcenter", "font_size": 10,
-        "bold": True, "bg_color": _AO, "font_color": "#FFF",
-        "top": 2, "top_color": _AO, "bottom": 2, "bottom_color": _AO,
+        "bold": True, "bg_color": _TOT_BG, "font_color": "#FFF",
+        "top": 2, "top_color": _TOT_BG, "bottom": 2, "bottom_color": _TOT_BG,
         "font_name": _FN})
     vtp = workbook.add_format({
         "num_format": '"▲ "0.00%;"▼ "0.00%;"— "0.00%',
         "align": "center", "valign": "vcenter", "font_size": 10,
-        "bold": True, "bg_color": _AO, "font_color": "#FFF",
-        "top": 2, "top_color": _AO, "bottom": 2, "bottom_color": _AO,
+        "bold": True, "bg_color": _TOT_BG, "font_color": "#FFF",
+        "top": 2, "top_color": _TOT_BG, "bottom": 2, "bottom_color": _TOT_BG,
         "font_name": _FN})
 
     # cat / fondo variation fmts
@@ -856,8 +858,8 @@ def formatear_hoja_admin(writer, nombre_hoja, df_final, es_patrimonio,
     fmt_ms       = _cell(_VERDE_MS, "#2D6A4F", False, 9, "0.00%")
     fmt_ms_bold  = workbook.add_format({
         "num_format": "0.00%", "align": "center", "valign": "vcenter",
-        "font_size": 10, "bold": True, "bg_color": _AO, "font_color": "#FFF",
-        "top": 2, "top_color": _AO, "bottom": 2, "bottom_color": _AO,
+        "font_size": 10, "bold": True, "bg_color": _TOT_BG, "font_color": "#FFF",
+        "top": 2, "top_color": _TOT_BG, "bottom": 2, "bottom_color": _TOT_BG,
         "font_name": _FN})
     fmt_ms_cat   = _cell(_BG_CAT, "#52B788", False, 8, "0.00%")
     fmt_ms_admin = _cell(_BG_ADMIN, "#2D6A4F", True, 9, "0.00%")
@@ -1067,24 +1069,25 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
     # === FORMATOS ===
     fmt_kpi_tit = workbook.add_format({"font_size": 9, "font_color": "#667085",
         "align": "center", "valign": "vcenter", "font_name": _FN})
+    _HBG = GT                            # headers/totales resumen: gris oscuro
     fmt_kpi_val = workbook.add_format({"font_size": 20, "bold": True,
-        "font_color": AO, "align": "center", "valign": "vcenter",
+        "font_color": _HBG, "align": "center", "valign": "vcenter",
         "num_format": "#,##0", "font_name": _FN})
     fmt_kpi_usd = workbook.add_format({"font_size": 18, "bold": True,
-        "font_color": AO, "align": "center", "valign": "vcenter",
+        "font_color": _HBG, "align": "center", "valign": "vcenter",
         "num_format": '$#,##0,, "MM"', "font_name": _FN})
-    fmt_kpi_brd = workbook.add_format({"bottom": 2, "bottom_color": AC})
+    fmt_kpi_brd = workbook.add_format({"bottom": 2, "bottom_color": GB})
     fmt_sec = workbook.add_format({"bold": True, "font_size": 13,
-        "font_color": AO, "valign": "vcenter", "font_name": _FN})
-    fmt_sec_ln = workbook.add_format({"bottom": 3, "bottom_color": AC})
+        "font_color": _HBG, "valign": "vcenter", "font_name": _FN})
+    fmt_sec_ln = workbook.add_format({"bottom": 3, "bottom_color": GB})
     fmt_th = workbook.add_format({"bold": True, "font_size": 9,
-        "font_color": "#FFF", "bg_color": AO, "align": "center",
+        "font_color": "#FFF", "bg_color": _HBG, "align": "center",
         "valign": "vcenter", "top": 1, "bottom": 1,
-        "top_color": AO, "bottom_color": AO, "font_name": _FN})
+        "top_color": _HBG, "bottom_color": _HBG, "font_name": _FN})
     fmt_th_l = workbook.add_format({"bold": True, "font_size": 9,
-        "font_color": "#FFF", "bg_color": AO, "align": "left",
+        "font_color": "#FFF", "bg_color": _HBG, "align": "left",
         "valign": "vcenter", "top": 1, "bottom": 1,
-        "top_color": AO, "bottom_color": AO, "font_name": _FN})
+        "top_color": _HBG, "bottom_color": _HBG, "font_name": _FN})
 
     NMM = '#,##0,, "MM"'
     NMV = '+#,##0.00,, "MM";-#,##0.00,, "MM";0.00 "MM"'
@@ -1097,13 +1100,15 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
 
     d1l = _fr(BL, True, align="left"); d1n = _fr(BL); d1p = _fr(BL, num="0.0%")
     d2l = _fr(GF, True, align="left"); d2n = _fr(GF); d2p = _fr(GF, num="0.0%")
-    fvl = _fr(AC, True, color="#FFF", align="left")
-    fvn = _fr(AC, True, color="#FFF")
-    fvp = _fr(AC, True, color="#FFF", num="0.0%")
+    _FV_BG = "#E8F5E9"                   # FIDEVAL highlight: verde claro
+    _FV_FC = "#1B5E20"                    # FIDEVAL texto: verde oscuro
+    fvl = _fr(_FV_BG, True, color=_FV_FC, align="left")
+    fvn = _fr(_FV_BG, True, color=_FV_FC)
+    fvp = _fr(_FV_BG, True, color=_FV_FC, num="0.0%")
 
     rk  = _fr(BL, True, color="#667085")
     rka = _fr(GF, True, color="#667085")
-    rkf = _fr(AC, True, color="#FFF")
+    rkf = _fr(_FV_BG, True, color=_FV_FC)
 
     def _var_f(bg, positive):
         return workbook.add_format({"font_size": 9,
@@ -1120,23 +1125,23 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
             "bottom": 1, "bottom_color": "#E4E7EC", "font_name": _FN})
 
     ftl = workbook.add_format({"font_size": 10, "bold": True, "font_color": "#FFF",
-        "bg_color": AO, "align": "left", "valign": "vcenter",
-        "top": 2, "top_color": AO, "bottom": 2, "bottom_color": AO,
+        "bg_color": _HBG, "align": "left", "valign": "vcenter",
+        "top": 2, "top_color": _HBG, "bottom": 2, "bottom_color": _HBG,
         "font_name": _FN})
     ftn = workbook.add_format({"font_size": 10, "bold": True, "font_color": "#FFF",
-        "bg_color": AO, "align": "center", "valign": "vcenter",
-        "num_format": NMM, "top": 2, "top_color": AO, "bottom": 2, "bottom_color": AO,
+        "bg_color": _HBG, "align": "center", "valign": "vcenter",
+        "num_format": NMM, "top": 2, "top_color": _HBG, "bottom": 2, "bottom_color": _HBG,
         "font_name": _FN})
     ftp = workbook.add_format({"font_size": 10, "bold": True, "font_color": "#FFF",
-        "bg_color": AO, "align": "center", "valign": "vcenter",
-        "num_format": "0.0%", "top": 2, "top_color": AO, "bottom": 2, "bottom_color": AO,
+        "bg_color": _HBG, "align": "center", "valign": "vcenter",
+        "num_format": "0.0%", "top": 2, "top_color": _HBG, "bottom": 2, "bottom_color": _HBG,
         "font_name": _FN})
 
-    fvv = workbook.add_format({"font_size": 9, "font_color": "#FFF", "bg_color": AC,
+    fvv = workbook.add_format({"font_size": 9, "font_color": _FV_FC, "bg_color": _FV_BG,
         "align": "center", "valign": "vcenter", "bold": True,
         "num_format": NMV, "bottom": 1, "bottom_color": "#E4E7EC",
         "font_name": _FN})
-    fvpc = workbook.add_format({"font_size": 9, "font_color": "#FFF", "bg_color": AC,
+    fvpc = workbook.add_format({"font_size": 9, "font_color": _FV_FC, "bg_color": _FV_BG,
         "align": "center", "valign": "vcenter", "bold": True,
         "num_format": "+0.00%;-0.00%", "bottom": 1, "bottom_color": "#E4E7EC",
         "font_name": _FN})
@@ -1227,7 +1232,7 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
                         "font": {"size": 7, "color": GT},
                         "position": "outside_end"}})
     ch1.set_title({"name": "Participación de Mercado",
-        "name_font": {"size": 11, "bold": True, "color": AO}})
+        "name_font": {"size": 11, "bold": True, "color": GT}})
     ch1.set_legend({"none": True})
     ch1.set_size({"width": 500, "height": max(360, 24 * len(admins_orden))})
     ch1.set_style(26)
@@ -1315,7 +1320,7 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
                             "position": "outside_end",
                             "font": {"size": 8, "color": GT}}})
         ch2.set_title({"name": "Composición por Categoría de Plazo",
-            "name_font": {"size": 11, "bold": True, "color": AO}})
+            "name_font": {"size": 11, "bold": True, "color": GT}})
         ch2.set_legend({"position": "right", "font": {"size": 8, "color": GT}})
         ch2.set_size({"width": 640, "height": 400})
         ch2.set_chartarea({"border": {"none": True}, "fill": {"none": True}})
@@ -1489,22 +1494,23 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
         r = row_start
         # Sub-título
         fmt_sub_t = workbook.add_format({"bold": True, "font_size": 11,
-            "font_color": AC, "valign": "vcenter"})
+            "font_color": GT, "valign": "vcenter", "font_name": _FN})
         ws.merge_range(r, 0, r, n_adm+1, titulo, fmt_sub_t)
         r += 1
 
         # Header: Categoría | Admin1 | Admin2 | ... | TOTAL
+        _MH = GT                          # matrix headers: gris oscuro
         fmt_mth = workbook.add_format({"bold": True, "font_size": 7,
-            "font_color": "#FFF", "bg_color": AO, "align": "center",
+            "font_color": "#FFF", "bg_color": _MH, "align": "center",
             "valign": "vcenter", "text_wrap": True, "rotation": 90,
-            "bottom": 1, "bottom_color": AO, "font_name": _FN})
+            "bottom": 1, "bottom_color": _MH, "font_name": _FN})
         fmt_mth_l = workbook.add_format({"bold": True, "font_size": 8,
-            "font_color": "#FFF", "bg_color": AO, "align": "left",
-            "valign": "vcenter", "bottom": 1, "bottom_color": AO,
+            "font_color": "#FFF", "bg_color": _MH, "align": "left",
+            "valign": "vcenter", "bottom": 1, "bottom_color": _MH,
             "font_name": _FN})
         fmt_mth_t = workbook.add_format({"bold": True, "font_size": 8,
-            "font_color": "#FFF", "bg_color": AO, "align": "center",
-            "valign": "vcenter", "bottom": 1, "bottom_color": AO,
+            "font_color": "#FFF", "bg_color": _MH, "align": "center",
+            "valign": "vcenter", "bottom": 1, "bottom_color": _MH,
             "font_name": _FN})
 
         ws.write(r, 0, "Categoría", fmt_mth_l)
@@ -1560,7 +1566,7 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
                     "num_format": NMV, "bottom": 1, "bottom_color": "#E4E7EC"})
             else:
                 ft_c = workbook.add_format({"font_size": 8, "bold": True,
-                    "font_name": _FN, "font_color": AO, "bg_color": "#F5F5F5",
+                    "font_name": _FN, "font_color": GT, "bg_color": "#F5F5F5",
                     "align": "center", "valign": "vcenter",
                     "num_format": NMM, "bottom": 1, "bottom_color": "#E4E7EC"})
             ws.write_number(r, n_adm+1, total_cat, ft_c)
