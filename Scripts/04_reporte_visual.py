@@ -2064,10 +2064,12 @@ def generar_reporte_visual() -> str | None:
             if es_pat:
                 fr_g, fp_g, fm_g, fa_g, tf_g = fr, fp, fm, fa, todas_f
 
-            # Orden admins
-            uf = todas_f[-1] if todas_f else None
-            if uf is not None:
-                admins_s = piv_a.loc[:, uf].sort_values(ascending=False).index.tolist()
+            # Orden admins — usar fecha de referencia (penúltima, datos completos)
+            # NO la última fecha que está incompleta (SCVS carga día N en día N+1)
+            fecha_orden = fr if fr is not None and fr in piv_a.columns else (
+                todas_f[-1] if todas_f else None)
+            if fecha_orden is not None:
+                admins_s = piv_a.loc[:, fecha_orden].sort_values(ascending=False).index.tolist()
             else:
                 admins_s = sorted(piv_a.index.tolist())
             # Orden: patrimonio descendente (sin override manual)
