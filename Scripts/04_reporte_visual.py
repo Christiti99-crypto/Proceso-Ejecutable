@@ -1882,6 +1882,7 @@ def generar_reporte_visual() -> str | None:
     mapeo_csv_clasif = cargar_clasificacion_csv(None)
 
     # Intentar XLSX primero (fuente de verdad del script 05)
+    df_caract = None  # para referencia en hoja INFO
     mapeo_caract_xlsx, mapeo_nombre_xlsx, mapeo_perm_xlsx = \
         cargar_caracteristicas_xlsx()
 
@@ -2223,7 +2224,7 @@ def generar_reporte_visual() -> str | None:
             fc = sum(v for k, v in cd.items() if k in CATEGORIAS_PLAZO)
             info = {"Parametro": [
                 "Fecha generación", "Consolidado", "Catálogo",
-                "CSV clasificación", "CSV características",
+                "CSV clasificación", "XLSX características",
                 "Total fondos", "Total fechas", "Administradoras",
                 "Fondos clasificados",
                 "Fecha referencia", "Hojas generadas",
@@ -2233,7 +2234,7 @@ def generar_reporte_visual() -> str | None:
                 consolidado_path.name,
                 "Sí" if catalogo is not None else "No",
                 "Sí" if mapeo_csv_clasif else "No",
-                "Sí" if df_caract is not None else "No",
+                "Sí" if mapeo_caract_xlsx else ("CSV" if df_caract is not None else "No"),
                 df_all["RUC"].nunique(), df_all["FECHA"].nunique(),
                 len(df_all["GRUPO_ADMIN"].unique()),
                 fc,
