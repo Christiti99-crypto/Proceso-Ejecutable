@@ -492,10 +492,42 @@ def _nombre_corto_fondo(nombre_fondo: str) -> str:
 # ===========================================================================
 
 def determinar_fechas_referencia(fechas_sorted):
+    """Determina fechas de referencia para comparación.
+
+    La SCVS carga los datos del día N durante el día N+1, por lo que
+    la fecha más reciente en el dataset suele estar INCOMPLETA.
+    Se descarta la última fecha y se toman las dos anteriores como
+    fecha_ref y fecha_prev respectivamente.
+    Los fines de semana la SCVS no sube datos, así que naturalmente
+    no aparecen en el dataset.
+    """
     if not fechas_sorted:
         return None, None, None, None
-    fecha_ref = fechas_sorted[-1]
-    fecha_prev = fechas_sorted[-2] if len(fechas_sorted) >= 2 else None
+
+    # Descartar la última fecha (datos probablemente incompletos)
+    if len(fechas_sorted) >= 3:
+        fecha_descartada = fechas_sorted[-1]
+        fecha_ref = fechas_sorted[-2]
+        fecha_prev = fechas_sorted[-3]
+        log.info(
+            f"  Fechas: descartando {fecha_descartada.strftime('%d/%m/%Y')}"
+            f" (incompleta), ref={fecha_ref.strftime('%d/%m/%Y')},"
+            f" prev={fecha_prev.strftime('%d/%m/%Y')}"
+        )
+    elif len(fechas_sorted) == 2:
+        fecha_ref = fechas_sorted[-2]
+        fecha_prev = None
+        log.info(
+            f"  Fechas: descartando {fechas_sorted[-1].strftime('%d/%m/%Y')}"
+            f" (incompleta), ref={fecha_ref.strftime('%d/%m/%Y')}"
+        )
+    else:
+        fecha_ref = fechas_sorted[-1]
+        fecha_prev = None
+        log.info(
+            f"  Fechas: solo 1 fecha disponible,"
+            f" ref={fecha_ref.strftime('%d/%m/%Y')}"
+        )
 
     mes_ref = fecha_ref.month
     anio_ref = fecha_ref.year
@@ -718,7 +750,7 @@ def formatear_hoja_admin(writer, nombre_hoja, df_final, es_patrimonio,
     num_fmt = "#,##0.00" if es_patrimonio else "#,##0"
 
     _AO = AZUL_FIDEVAL; _AM = AZUL_MEDIO
-    _BG_ADMIN = "#E8EDF3"; _BG_CAT = "#F9FAFB"; _BG_FONDO = "#FFFFFF"
+    _BG_ADMIN = "#F0F1F3"; _BG_CAT = "#F9FAFB"; _BG_FONDO = "#FFFFFF"
     _BORDE = "#E4E7EC"
     _GRIS_T = "#344054"; _GRIS_S = "#667085"; _GRIS_F = "#98A2B3"
     _VERDE = "#12B76A"; _ROJO = "#F04438"
@@ -1046,13 +1078,13 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
 
     d1l = _fr(BL, True, align="left"); d1n = _fr(BL); d1p = _fr(BL, num="0.0%")
     d2l = _fr(GF, True, align="left"); d2n = _fr(GF); d2p = _fr(GF, num="0.0%")
-    fvl = _fr(ACL, True, color=AO, align="left")
-    fvn = _fr(ACL, True, color=AO)
-    fvp = _fr(ACL, True, color=AO, num="0.0%")
+    fvl = _fr(AC, True, color="#FFF", align="left")
+    fvn = _fr(AC, True, color="#FFF")
+    fvp = _fr(AC, True, color="#FFF", num="0.0%")
 
     rk  = _fr(BL, True, color="#667085")
     rka = _fr(GF, True, color="#667085")
-    rkf = _fr(ACL, True, color=AO)
+    rkf = _fr(AC, True, color="#FFF")
 
     def _var_f(bg, positive):
         return workbook.add_format({"font_size": 9,
@@ -1077,10 +1109,10 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
         "bg_color": AO, "align": "center", "valign": "vcenter",
         "num_format": "0.0%", "top": 2, "top_color": AO, "bottom": 2, "bottom_color": AO})
 
-    fvv = workbook.add_format({"font_size": 9, "font_color": AO, "bg_color": ACL,
+    fvv = workbook.add_format({"font_size": 9, "font_color": "#FFF", "bg_color": AC,
         "align": "center", "valign": "vcenter", "bold": True,
         "num_format": NMV, "bottom": 1, "bottom_color": "#E4E7EC"})
-    fvpc = workbook.add_format({"font_size": 9, "font_color": AO, "bg_color": ACL,
+    fvpc = workbook.add_format({"font_size": 9, "font_color": "#FFF", "bg_color": AC,
         "align": "center", "valign": "vcenter", "bold": True,
         "num_format": "+0.00%;-0.00%", "bottom": 1, "bottom_color": "#E4E7EC"})
 
@@ -1153,21 +1185,35 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
     ws.write(row, 5, "", ftp)
     row += 1
 
-    # Pie chart MS
-    ch1 = workbook.add_chart({"type": "pie"})
-    ch1.add_series({"name": "Market Share",
+    # Bar chart MS (horizontal)
+    ch1 = workbook.add_chart({"type": "bar"})
+    _bar_points = []
+    for _bi in range(len(admins_orden)):
+        if admins_orden[_bi] == ADMIN_PRINCIPAL:
+            _bar_points.append({"fill": {"color": AO}})
+        else:
+            _bar_points.append({"fill": {"color": AC}})
+    ch1.add_series({"name": "Patrimonio",
         "categories": [ws_name, t1s, 1, t1e, 1],
         "values": [ws_name, t1s, 3, t1e, 3],
-        "points": [{"fill": {"color": COLORES_DON[i%len(COLORES_DON)]}}
-                   for i in range(len(admins_orden))],
-        "data_labels": {"percentage": True, "font": {"size": 7, "color": "#FFF", "bold": True}}})
+        "points": _bar_points,
+        "gap": 60,
+        "data_labels": {"value": True, "num_format": '$#,##0,, "MM"',
+                        "font": {"size": 7, "color": GT},
+                        "position": "outside_end"}})
     ch1.set_title({"name": "Participación de Mercado",
         "name_font": {"size": 11, "bold": True, "color": AO}})
-    ch1.set_legend({"position": "right", "font": {"size": 8, "color": GT}})
-    ch1.set_size({"width": 460, "height": 360})
+    ch1.set_legend({"none": True})
+    ch1.set_size({"width": 500, "height": max(360, 24 * len(admins_orden))})
     ch1.set_style(26)
     ch1.set_chartarea({"border": {"none": True}, "fill": {"none": True}})
     ch1.set_plotarea({"border": {"none": True}, "fill": {"none": True}})
+    ch1.set_y_axis({"reverse": True, "major_gridlines": {"visible": False},
+        "num_font": {"size": 7, "color": GT}})
+    ch1.set_x_axis({"num_format": '$#,##0,, "MM"',
+        "num_font": {"size": 7, "color": GT},
+        "major_gridlines": {"visible": True,
+                            "line": {"color": "#E4E7EC", "dash_type": "dash"}}})
     ws.insert_chart(sec2+2, 7, ch1, {"x_offset": 10})
     row += 1
 
@@ -1240,14 +1286,16 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
             "values": ["_aux_charts", pa_s, 1, pa_e, 1],
             "points": [{"fill": {"color": COLORES_CAT[it[2]]
                         if it[2] < len(COLORES_CAT) else "#9E9E9E"}} for it in ccd],
-            "data_labels": {"percentage": True, "category": True,
-                            "separator": "\n", "font": {"size": 8, "color": GT}}})
+            "data_labels": {"percentage": True, "leader_lines": True,
+                            "position": "outside_end",
+                            "font": {"size": 8, "color": GT}}})
         ch2.set_title({"name": "Composición por Categoría de Plazo",
             "name_font": {"size": 11, "bold": True, "color": AO}})
-        ch2.set_legend({"position": "bottom", "font": {"size": 7, "color": GT}})
-        ch2.set_size({"width": 580, "height": 420})
+        ch2.set_legend({"position": "right", "font": {"size": 8, "color": GT}})
+        ch2.set_size({"width": 640, "height": 400})
         ch2.set_chartarea({"border": {"none": True}, "fill": {"none": True}})
-        ch2.set_plotarea({"border": {"none": True}, "fill": {"none": True}})
+        ch2.set_plotarea({"layout": {"x": 0.08, "y": 0.15,
+                                     "width": 0.50, "height": 0.70}})
         ch2.set_style(26)
         ws.insert_chart(row+1, 0, ch2, {"x_offset": 15})
         row += 25
@@ -1423,7 +1471,7 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
         # Header: Categoría | Admin1 | Admin2 | ... | TOTAL
         fmt_mth = workbook.add_format({"bold": True, "font_size": 7,
             "font_color": "#FFF", "bg_color": AO, "align": "center",
-            "valign": "vcenter", "text_wrap": True, "rotation": 45,
+            "valign": "vcenter", "text_wrap": True, "rotation": 90,
             "bottom": 1, "bottom_color": AO})
         fmt_mth_l = workbook.add_format({"bold": True, "font_size": 8,
             "font_color": "#FFF", "bg_color": AO, "align": "left",
