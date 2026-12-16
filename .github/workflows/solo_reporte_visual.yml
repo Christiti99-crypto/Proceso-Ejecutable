@@ -23,10 +23,12 @@ jobs:
           python-version: "3.12"
 
       - name: Instalar dependencias
-        run: pip install -r requirements.txt
+        run: |
+          pip install -r requirements.txt
+          pip install openpyxl
 
       - name: Crear directorios de datos
-        run: mkdir -p "BDD Final/resumen_diario"
+        run: mkdir -p "BDD Final/resumen_diario" data/caracteristicas
 
       - name: Descargar consolidado del ultimo pipeline exitoso
         uses: dawidd6/action-download-artifact@v6
@@ -36,6 +38,21 @@ jobs:
           path: BDD Final/resumen_diario/
           search_artifacts: true
 
+      # --- NUEVO: Descargar XLSX de caracteristicas ---
+      # Fuente de verdad para clasificacion de fondos por plazo.
+      # Se busca del ultimo pipeline exitoso que haya generado
+      # el artifact datos-caracteristicas.
+      # -------------------------------------------------
+      - name: Descargar caracteristicas del ultimo pipeline exitoso
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: pipeline_resumen_diario.yml
+          name: datos-caracteristicas
+          path: ./
+          search_artifacts: true
+          if_no_artifact_found: warn
+        continue-on-error: true
+
       - name: Verificar archivos recibidos
         run: |
           echo "=== Consolidado ==="
@@ -43,6 +60,25 @@ jobs:
           echo ""
           echo "=== Catalogo ==="
           find "BDD Final/resumen_diario/" -name "fondos_vigentes.csv" -ls
+          echo ""
+          echo "=== Caracteristicas XLSX (fuente de verdad) ==="
+          if [ -f "data/caracteristicas/caracteristicas_fondos.xlsx" ]; then
+            echo "OK ENCONTRADO: data/caracteristicas/caracteristicas_fondos.xlsx"
+            ls -la data/caracteristicas/caracteristicas_fondos.xlsx
+          else
+            echo "X NO encontrado en data/caracteristicas/"
+            echo "  Buscando en otras rutas..."
+            find . -name "caracteristicas_fondos.xlsx" 2>/dev/null || echo "  No encontrado en ninguna ruta"
+          fi
+          echo ""
+          echo "=== Clasificacion CSV (fallback) ==="
+          if [ -f "clasificacion_fondos_plazo.csv" ]; then
+            REVISAR=$(grep -c "REVISAR" clasificacion_fondos_plazo.csv || echo "0")
+            TOTAL=$(wc -l < clasificacion_fondos_plazo.csv)
+            echo "clasificacion_fondos_plazo.csv: $((TOTAL - 1)) fondos, $REVISAR sin clasificar"
+          else
+            echo "No se encontro clasificacion_fondos_plazo.csv (se usara fallback)"
+          fi
 
       - name: Generar reporte visual
         run: python Scripts/04_reporte_visual.py
