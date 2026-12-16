@@ -6,7 +6,8 @@ ENTRADA:
   - BDD Final/resumen_diario/CONSOLIDADO_resumen_diario_*.xlsx
   - BDD Final/resumen_diario/fondos_vigentes.csv  (catálogo)
   - BDD Final/resumen_diario/clasificacion_fondos_plazo.csv (opcional)
-  - BDD Final/resumen_diario/caracteristicas_fondos.csv (productos)
+  - data/caracteristicas/caracteristicas_fondos.xlsx (productos, pestañas x admin)
+  - BDD Final/resumen_diario/caracteristicas_fondos.csv (fallback productos)
 
 SALIDA:
   - BDD Final/resumen_diario/REPORTE_VISUAL_resumen_diario_YYYYMMDD_HHMM.xlsx
@@ -80,7 +81,36 @@ MAPEO_CODIGO_CATEGORIA = {
 }
 
 CLASIFICACION_CSV = "clasificacion_fondos_plazo.csv"
+CARACTERISTICAS_XLSX = "caracteristicas_fondos.xlsx"
 CARACTERISTICAS_CSV = "caracteristicas_fondos.csv"
+
+# Mapeo de categoría SCVS portal → etiqueta estándar del reporte
+MAPEO_CAT_SCVS = {
+    "< 30 días":       "Menos de 30 días",
+    "< 30 dias":       "Menos de 30 días",
+    "30 – 90 días":    "30 a 90 días",
+    "30 - 90 días":    "30 a 90 días",
+    "30 – 90 dias":    "30 a 90 días",
+    "30 - 90 dias":    "30 a 90 días",
+    "90 – 180 días":   "90 a 180 días",
+    "90 - 180 días":   "90 a 180 días",
+    "90 – 180 dias":   "90 a 180 días",
+    "90 - 180 dias":   "90 a 180 días",
+    "180 – 361 días":  "180 a 361 días",
+    "180 - 361 días":  "180 a 361 días",
+    "180 – 361 dias":  "180 a 361 días",
+    "180 - 361 dias":  "180 a 361 días",
+    "> 361 días":      "Más de 361 días",
+    "> 361 dias":      "Más de 361 días",
+    # Etiquetas que ya están en formato estándar
+    "Menos de 30 días":  "Menos de 30 días",
+    "30 a 90 días":      "30 a 90 días",
+    "90 a 180 días":     "90 a 180 días",
+    "180 a 361 días":    "180 a 361 días",
+    "Más de 361 días":   "Más de 361 días",
+    "Fondo Cotizado":    "Fondo Cotizado",
+    "Fondo Colectivo":   "Fondo Colectivo",
+}
 
 ADMIN_CONOCIDAS = [
     "FIDEVAL", "FIDUCIA", "AFP GENESIS", "GENESIS", "AFPV",
@@ -110,26 +140,223 @@ FONT_INST    = "Montserrat" # Tipografía institucional
 
 
 # ===========================================================================
-# BÚSQUEDA DE CSV EN MÚLTIPLES RUTAS
+# BÚSQUEDA DE ARCHIVOS EN MÚLTIPLES RUTAS
 # ===========================================================================
 
-def _buscar_csv(nombre_archivo: str) -> Path | None:
-    """Buscar un CSV en múltiples rutas posibles (pipeline produce archivos
-    en distintos directorios según el script que los genera)."""
+def _buscar_archivo(nombre_archivo: str) -> Path | None:
+    """Buscar un archivo en múltiples rutas posibles (pipeline produce
+    archivos en distintos directorios según el script que los genera)."""
     rutas_posibles = [
         OUTPUT_DIR / nombre_archivo,                       # BDD Final/resumen_diario/
         BASE_DIR / "data" / "caracteristicas" / nombre_archivo,  # data/caracteristicas/ (script 05)
-        BASE_DIR / nombre_archivo,                         # raíz del repo (script 05 clasif)
+        BASE_DIR / nombre_archivo,                         # raíz del repo
     ]
     for ruta in rutas_posibles:
         if ruta.exists():
-            log.info(f"  CSV encontrado: {ruta}")
+            log.info(f"  Archivo encontrado: {ruta}")
             return ruta
     log.info(
-        f"  CSV '{nombre_archivo}' no encontrado en rutas: "
+        f"  Archivo '{nombre_archivo}' no encontrado en rutas: "
         f"{[str(r) for r in rutas_posibles]}"
     )
     return None
+
+
+def _buscar_csv(nombre_archivo: str) -> Path | None:
+    return _buscar_archivo(nombre_archivo)
+
+
+# ===========================================================================
+# CARGA DE CARACTERÍSTICAS DESDE XLSX (fuente de verdad: script 05)
+# ===========================================================================
+
+def cargar_caracteristicas_xlsx() -> tuple:
+    """Cargar clasificación directamente del XLSX de características
+    producido por 05_scrape_caracteristicas_fondo.py.
+
+    El XLSX tiene una pestaña por administradora. Cada pestaña tiene
+    header en fila 4 con columnas: Fondo, Tipo, Categoría, ..., RUC.
+    La columna 'Categoría' contiene la clasificación directa del portal
+    SCVS (ej: '< 30 días', '180 – 361 días').
+
+    Retorna (mapeo_ruc_cat, mapeo_nombre, mapeo_permanencia)
+    """
+    ruta = _buscar_archivo(CARACTERISTICAS_XLSX)
+    mapeo_cat = {}
+    mapeo_nombre = {}
+    mapeo_permanencia = {}
+
+    if ruta is None:
+        return mapeo_cat, mapeo_nombre, mapeo_permanencia
+
+    try:
+        import openpyxl
+        wb = openpyxl.load_workbook(ruta, data_only=True, read_only=True)
+    except Exception as e:
+        log.warning(f"  Error abriendo XLSX características: {e}")
+        return mapeo_cat, mapeo_nombre, mapeo_permanencia
+
+    hojas_skip = {"RESUMEN", "TEMPLATE", "INSTRUCCIONES"}
+    n_fondos = 0
+    n_clasificados = 0
+    n_fallback = 0
+
+    for sheet_name in wb.sheetnames:
+        if sheet_name.upper() in hojas_skip:
+            continue
+
+        ws = wb[sheet_name]
+        # Buscar fila de header (contiene "Fondo" en columna A)
+        header_row = None
+        for r in range(1, min(10, ws.max_row + 1)):
+            val = ws.cell(row=r, column=1).value
+            if val and str(val).strip().lower() == "fondo":
+                header_row = r
+                break
+        if header_row is None:
+            continue
+
+        # Mapear columnas por nombre
+        col_map = {}
+        for c in range(1, ws.max_column + 1):
+            val = ws.cell(row=header_row, column=c).value
+            if val:
+                col_map[str(val).strip().lower().replace("\n", " ")] = c
+
+        # Encontrar índices de columnas clave
+        col_fondo = col_map.get("fondo")
+        col_ruc = col_map.get("ruc")
+        col_cat = None
+        for k, v in col_map.items():
+            if "categ" in k:
+                col_cat = v
+                break
+        col_tipo = col_map.get("tipo")
+
+        # Buscar columnas de permanencia
+        col_perm_dias = None
+        col_perm_cant = None
+        col_perm_unidad = None
+        for k, v in col_map.items():
+            kl = k.lower()
+            if "perm" in kl and ("día" in kl or "dia" in kl):
+                col_perm_dias = v
+            elif "perm" in kl and "cant" in kl:
+                col_perm_cant = v
+            elif "perm" in kl and "unidad" in kl:
+                col_perm_unidad = v
+
+        if col_ruc is None:
+            continue
+
+        # Leer cada fondo
+        for r in range(header_row + 1, ws.max_row + 1):
+            ruc_val = ws.cell(row=r, column=col_ruc).value
+            if not ruc_val:
+                continue
+            ruc = str(ruc_val).strip()
+            if ruc.endswith(".0"):
+                ruc = ruc[:-2]
+            if not ruc or ruc.lower() in ("none", "nan", "ruc"):
+                continue
+
+            n_fondos += 1
+
+            # Nombre
+            nombre = ""
+            if col_fondo:
+                v = ws.cell(row=r, column=col_fondo).value
+                if v:
+                    nombre = str(v).strip()
+                    mapeo_nombre[ruc] = _nombre_corto_fondo(nombre)
+
+            # Permanencia
+            perm_dias = None
+            if col_perm_dias:
+                try:
+                    pd_val = float(ws.cell(row=r, column=col_perm_dias).value or 0)
+                    if pd_val > 0:
+                        perm_dias = pd_val
+                except (ValueError, TypeError):
+                    pass
+            if perm_dias is None and col_perm_cant and col_perm_unidad:
+                try:
+                    cant = float(ws.cell(row=r, column=col_perm_cant).value or 0)
+                    unidad = str(
+                        ws.cell(row=r, column=col_perm_unidad).value or ""
+                    ).strip().upper()
+                    if cant > 0:
+                        if "AÑO" in unidad or "ANO" in unidad:
+                            perm_dias = cant * 365
+                        elif "MES" in unidad:
+                            perm_dias = cant * 30
+                        elif "DIA" in unidad:
+                            perm_dias = cant
+                except (ValueError, TypeError):
+                    pass
+            if perm_dias is not None:
+                mapeo_permanencia[ruc] = perm_dias
+
+            # Tipo fondo (COLECTIVO / COTIZADO)
+            tipo_fondo = ""
+            if col_tipo:
+                v = ws.cell(row=r, column=col_tipo).value
+                if v:
+                    tipo_fondo = str(v).strip().upper()
+
+            # === CLASIFICACIÓN ===
+            # 1. Tipo fondo explícito
+            if "COLECTIVO" in tipo_fondo:
+                mapeo_cat[ruc] = "Fondo Colectivo"
+                n_clasificados += 1
+                continue
+            if "COTIZADO" in tipo_fondo:
+                mapeo_cat[ruc] = "Fondo Cotizado"
+                n_clasificados += 1
+                continue
+
+            # 2. Categoría directa del portal SCVS (fuente de verdad)
+            if col_cat:
+                cat_raw = str(
+                    ws.cell(row=r, column=col_cat).value or ""
+                ).strip()
+                cat_std = MAPEO_CAT_SCVS.get(cat_raw)
+                if cat_std and cat_std in CATEGORIAS_PLAZO:
+                    mapeo_cat[ruc] = cat_std
+                    n_clasificados += 1
+                    continue
+
+            # 3. Fallback: permanencia calculada
+            if perm_dias is not None and perm_dias > 0:
+                mapeo_cat[ruc] = _dias_a_categoria(perm_dias)
+                n_fallback += 1
+                continue
+
+            # 4. Fallback: nombre del fondo
+            cat_nombre = _clasificar_por_nombre(nombre)
+            if cat_nombre:
+                mapeo_cat[ruc] = cat_nombre
+                n_fallback += 1
+                continue
+
+            # 5. Permanencia 0/INDEFINIDO → Más de 361 días
+            mapeo_cat[ruc] = CATEGORIA_DEFAULT
+            n_fallback += 1
+
+    try:
+        wb.close()
+    except Exception:
+        pass
+
+    log.info(
+        f"  XLSX características: {n_fondos} fondos leídos, "
+        f"{n_clasificados} por categoría SCVS, "
+        f"{n_fallback} por fallback"
+    )
+    log.info(f"  Nombres: {len(mapeo_nombre)}, "
+             f"Permanencias: {len(mapeo_permanencia)}")
+
+    return mapeo_cat, mapeo_nombre, mapeo_permanencia
 
 
 # ===========================================================================
@@ -1654,8 +1881,19 @@ def generar_reporte_visual() -> str | None:
 
     mapeo_csv_clasif = cargar_clasificacion_csv(None)
 
-    df_caract, mapeo_caract, mapeo_nombre_fondo, mapeo_permanencia = \
-        cargar_caracteristicas_csv(None)
+    # Intentar XLSX primero (fuente de verdad del script 05)
+    mapeo_caract_xlsx, mapeo_nombre_xlsx, mapeo_perm_xlsx = \
+        cargar_caracteristicas_xlsx()
+
+    if mapeo_caract_xlsx:
+        log.info("  ✓ Clasificación cargada desde XLSX de características")
+        mapeo_caract = mapeo_caract_xlsx
+        mapeo_nombre_fondo = mapeo_nombre_xlsx
+        mapeo_permanencia = mapeo_perm_xlsx
+    else:
+        log.info("  XLSX no disponible, intentando CSV como fallback...")
+        df_caract, mapeo_caract, mapeo_nombre_fondo, mapeo_permanencia = \
+            cargar_caracteristicas_csv(None)
 
     # Log distribución de categorías
     if mapeo_caract:
@@ -1832,9 +2070,7 @@ def generar_reporte_visual() -> str | None:
                 admins_s = piv_a.loc[:, uf].sort_values(ascending=False).index.tolist()
             else:
                 admins_s = sorted(piv_a.index.tolist())
-            if ADMIN_PRINCIPAL in admins_s:
-                admins_s.remove(ADMIN_PRINCIPAL)
-                admins_s.insert(0, ADMIN_PRINCIPAL)
+            # Orden: patrimonio descendente (sin override manual)
             # Mover SIN INFO / OTROS al final
             for _tail in ("SIN INFO", "OTROS"):
                 if _tail in admins_s:
