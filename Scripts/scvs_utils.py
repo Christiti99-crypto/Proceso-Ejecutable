@@ -505,7 +505,8 @@ def _navegar_al_listado_una_vez(session: requests.Session) -> dict:
     # --- PASO 1: GET catastro ---
     log.info("PASO 1: GET catastro...")
     vs = None
-    for intento in range(1, 4):
+    max_vs_intentos = 5
+    for intento in range(1, max_vs_intentos + 1):
         try:
             resp_cat = request_con_reintentos(
                 session, "GET", CATASTRO_URL, headers=HEADERS_HTML
@@ -514,7 +515,7 @@ def _navegar_al_listado_una_vez(session: requests.Session) -> dict:
             raise
         except Exception as e:
             log.warning(f"Intento {intento}: Error HTTP en GET catastro: {e}")
-            if intento == 3:
+            if intento == max_vs_intentos:
                 raise RuntimeError("No se pudo conectar al portal SCVS")
             esperar(5, 2)
             continue
@@ -533,15 +534,29 @@ def _navegar_al_listado_una_vez(session: requests.Session) -> dict:
         except ValueError:
             debug_file = DEBUG_DIR / f"debug_catastro_intento{intento}.html"
             debug_file.write_text(html_cat, encoding="utf-8")
+            # Mostrar preview del HTML para diagnosticar que devuelve
+            preview = html_cat[:300].replace("\n", " ").strip()
             log.warning(
-                f"Intento {intento}: ViewState no encontrado. "
-                f"HTML guardado en {debug_file.name}"
+                f"Intento {intento}/{max_vs_intentos}: ViewState no encontrado. "
+                f"HTML ({len(html_cat)} chars) guardado en {debug_file.name}. "
+                f"Preview: {preview}"
             )
-            if intento < 3:
-                esperar(10, 3)
+            if intento < max_vs_intentos:
+                # Limpiar cookies para forzar sesion fresca
+                session.cookies.clear()
+                # Espera creciente: 20s, 40s, 60s, 80s
+                wait_base = 20 * intento
+                log.info(
+                    f"Cookies limpiadas. Esperando ~{wait_base}s "
+                    f"antes de reintentar..."
+                )
+                esperar(wait_base, 10)
 
     if vs is None:
-        raise RuntimeError("No se encontro ViewState en catastro tras 3 intentos")
+        raise RuntimeError(
+            f"No se encontro ViewState en catastro tras "
+            f"{max_vs_intentos} intentos"
+        )
 
     log.info(f"ViewState obtenido: {vs[:40]}...")
 
