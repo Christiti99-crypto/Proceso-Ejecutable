@@ -157,15 +157,27 @@ _FACTOR_DIAS = {
 
 
 def permanencia_a_dias(cantidad, unidad: str):
-    """Convierte permanencia a días numéricos. Retorna None si no se puede."""
+    """Convierte permanencia a días numéricos. Retorna None si no se puede.
+
+    Si la unidad está vacía pero la cantidad es un número positivo,
+    se asume que la cantidad ya está expresada en DÍAS (caso común
+    en el portal SCVS donde Perm.(Cant.) = días de permanencia mínima).
+    """
     try:
         cantidad = float(str(cantidad).replace(",", "."))
     except (ValueError, TypeError):
         return None
-    factor = _FACTOR_DIAS.get((unidad or "").upper().strip())
-    if factor is None:
+    if cantidad <= 0:
         return None
-    return cantidad * factor
+    unidad_norm = (unidad or "").upper().strip()
+    factor = _FACTOR_DIAS.get(unidad_norm)
+    if factor is not None:
+        return cantidad * factor
+    # Sin unidad reconocida pero con cantidad positiva → asumir DÍAS
+    # (el portal SCVS reporta Perm.(Cant.) en días por defecto)
+    if not unidad_norm or unidad_norm in ("", "N/A", "NA", "-"):
+        return cantidad
+    return None
 
 
 def clasificar_permanencia(cantidad, unidad: str, tipo_fondo: str = "",
@@ -204,11 +216,11 @@ def clasificar_permanencia(cantidad, unidad: str, tipo_fondo: str = "",
 
     if dias < 30:
         return "<30_DIAS"
-    elif dias < 91:
+    elif dias < 90:
         return "30_90"
-    elif dias < 181:
+    elif dias < 180:
         return "90_180"
-    elif dias < 362:
+    elif dias < 360:
         return "180_361"
     else:
         return ">361_DIAS"
