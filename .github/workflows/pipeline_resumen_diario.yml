@@ -3,10 +3,8 @@ name: "Pipeline Resumen Diario SCVS"
 on:
   workflow_dispatch:
   schedule:
-    # 1ra ejecucion: medianoche Ecuador (UTC-5 = 05:00 UTC)
+    # Ejecucion nocturna: medianoche Ecuador (UTC-5 = 05:00 UTC)
     - cron: "0 5 * * 1-5"
-    # 2da ejecucion: 02:30 Ecuador = 07:30 UTC (continua fondos faltantes de medianoche)
-    - cron: "30 7 * * 1-5"
 
 # Permiso para que dawidd6/action-download-artifact pueda
 # buscar artifacts de ejecuciones anteriores (runs programados)
@@ -14,12 +12,44 @@ permissions:
   actions: read
   contents: read
 
+# =============================================================
+# ARQUITECTURA DEL PIPELINE
+# =============================================================
+#
+#  ┌─────────┐
+#  │ 01      │  Scraping patrimonio diario (93 fondos)
+#  │ scrape  │
+#  └───┬─────┘
+#      │
+#      ├──────────────────────────┐
+#      │                          │
+#  ┌───▼──────────────┐    ┌─────▼─────┐
+#  │ 05               │    │ 03        │
+#  │ scrape-caract     │    │ consolidar│  (en paralelo)
+#  └───┬──────────────┘    └─────┬─────┘
+#      │                          │
+#  ┌───▼──────────────┐           │
+#  │ 06               │           │
+#  │ consolidar-caract │           │
+#  └───┬──────────────┘           │
+#      │                          │
+#      └──────────┬───────────────┘
+#                 │
+#           ┌─────▼──────┐
+#           │ 04         │
+#           │ reporte    │
+#           └────────────┘
+#
+# BENEFICIO: cambios en reportes (03 o 06) se pueden ejecutar
+#            con solo_reporte_visual.yml SIN re-descargar datos.
+# =============================================================
+
 jobs:
   # =====================================================
-  # JOB 1: SCRAPING - Descargar los 92 fondos del portal
+  # JOB 1: SCRAPING PATRIMONIO - Descargar 93 fondos
   # =====================================================
   scrape:
-    name: "01 - Scrape"
+    name: "01 - Scrape Patrimonio"
     runs-on: ubuntu-latest
     timeout-minutes: 240
 
@@ -31,10 +61,6 @@ jobs:
         run: mkdir -p "BDD Final/resumen_diario" "BDD Final/debug"
 
       # ─── Siempre scraping completo desde cero ───
-      # Cada ejecución descarga los 93 fondos frescos del portal.
-      # NO se recupera checkpoint de ejecuciones anteriores para
-      # evitar datos desfasados (cada fondo debe tener las fechas
-      # más recientes disponibles en el portal).
       - name: Limpiar datos y checkpoint anterior (scraping desde cero)
         run: |
           rm -f "BDD Final/resumen_diario/"rd_*.xlsx
@@ -66,9 +92,8 @@ jobs:
           retention-days: 30
 
   # =====================================================
-  # JOB 2: SCRAPE CARACTERÍSTICAS - Extraer permanencia
-  #         mínima y datos de cada fondo via requests
-  #         Espera a que Job 01 termine para no saturar el portal SCVS
+  # JOB 2: SCRAPE CARACTERÍSTICAS - Solo descarga cruda
+  #         Espera a Job 01 para no saturar el portal SCVS
   # =====================================================
   scrape-caracteristicas:
     name: "02 - Scrape Características"
@@ -87,16 +112,12 @@ jobs:
           python-version: "3.12"
 
       - name: Instalar dependencias
-        run: |
-          pip install -r requirements.txt
-          pip install openpyxl
+        run: pip install -r requirements.txt
 
       - name: Crear directorios
         run: mkdir -p data/caracteristicas "BDD Final/debug"
 
       # ─── Siempre scraping completo desde cero ───
-      # No se recupera checkpoint: se re-scrapean los 93 fondos
-      # cada ejecución para tener datos frescos del portal.
       - name: Limpiar checkpoint anterior (scraping desde cero)
         run: |
           rm -f data/caracteristicas/.checkpoint_caract.json
@@ -106,25 +127,23 @@ jobs:
         run: python Scripts/05_scrape_caracteristicas_fondo.py
         timeout-minutes: 150
 
-      - name: Subir datos características
+      - name: Subir datos crudos características
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: datos-caracteristicas
+          name: datos-caracteristicas-raw
           path: |
             data/caracteristicas/caracteristicas_fondos.csv
-            data/caracteristicas/caracteristicas_fondos.xlsx
             data/caracteristicas/.checkpoint_caract.json
-            clasificacion_fondos_plazo.csv
-            BDD Final/debug/debug_catastro_*.html
           include-hidden-files: true
           retention-days: 30
 
   # =====================================================
-  # JOB 3: CONSOLIDACION - Unir todos los Excel en uno
+  # JOB 3: CONSOLIDAR PATRIMONIO - Unir todos los Excel
+  #         Se ejecuta en paralelo con Job 02
   # =====================================================
   consolidar:
-    name: "03 - Consolidar"
+    name: "03 - Consolidar Patrimonio"
     needs: scrape
     if: always() && needs.scrape.result != 'cancelled'
     runs-on: ubuntu-latest
@@ -173,12 +192,85 @@ jobs:
           retention-days: 30
 
   # =====================================================
-  # JOB 4: REPORTE VISUAL - Tabla pivote con formato
-  #         Espera CONSOLIDACIÓN + CARACTERÍSTICAS
+  # JOB 4: CONSOLIDAR CARACTERÍSTICAS - Generar XLSX y
+  #         clasificación a partir del CSV crudo del Job 02
+  # =====================================================
+  consolidar-caracteristicas:
+    name: "04 - Consolidar Características"
+    needs: scrape-caracteristicas
+    if: always() && needs.scrape-caracteristicas.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: |
+          pip install -r requirements.txt
+          pip install openpyxl
+
+      - name: Crear directorios
+        run: mkdir -p data/caracteristicas
+
+      - name: Descargar CSV crudo del scraping
+        uses: actions/download-artifact@v4
+        with:
+          name: datos-caracteristicas-raw
+          path: data/caracteristicas/
+
+      - name: Verificar CSV de entrada
+        run: |
+          echo "=== CSV crudo de características ==="
+          if [ -f "data/caracteristicas/caracteristicas_fondos.csv" ]; then
+            TOTAL=$(wc -l < data/caracteristicas/caracteristicas_fondos.csv)
+            echo "✓ caracteristicas_fondos.csv: $((TOTAL - 1)) fondos"
+          else
+            echo "✗ NO encontrado!"
+            find data/ -name "*.csv" 2>/dev/null
+            exit 1
+          fi
+
+      - name: Ejecutar consolidación de características
+        run: python Scripts/06_consolidar_caracteristicas_fondos.py
+
+      - name: Verificar salidas generadas
+        run: |
+          echo "=== XLSX generado ==="
+          ls -la data/caracteristicas/caracteristicas_fondos.xlsx 2>/dev/null || echo "✗ XLSX no generado"
+          echo ""
+          echo "=== Clasificación CSV ==="
+          if [ -f "clasificacion_fondos_plazo.csv" ]; then
+            TOTAL=$(wc -l < clasificacion_fondos_plazo.csv)
+            echo "✓ clasificacion_fondos_plazo.csv: $((TOTAL - 1)) fondos"
+            head -3 clasificacion_fondos_plazo.csv
+          else
+            echo "✗ clasificacion_fondos_plazo.csv no generado"
+          fi
+
+      - name: Subir datos procesados de características
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: datos-caracteristicas
+          path: |
+            data/caracteristicas/caracteristicas_fondos.xlsx
+            clasificacion_fondos_plazo.csv
+          retention-days: 30
+
+  # =====================================================
+  # JOB 5: REPORTE VISUAL - Tabla pivote con formato
+  #         Espera CONSOLIDAR PATRIMONIO + CONSOLIDAR CARACT
   # =====================================================
   reporte:
-    name: "04 - Reporte Visual"
-    needs: [consolidar, scrape-caracteristicas]
+    name: "05 - Reporte Visual"
+    needs: [consolidar, consolidar-caracteristicas]
     if: always() && needs.consolidar.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -200,24 +292,24 @@ jobs:
       - name: Crear directorios de datos
         run: mkdir -p "BDD Final/resumen_diario" data/caracteristicas
 
-      - name: Descargar consolidado
+      - name: Descargar consolidado patrimonio
         uses: actions/download-artifact@v4
         with:
           name: datos-consolidado
           path: BDD Final/resumen_diario/
 
-      # ─── Descargar XLSX de características (fuente de verdad) ───
-      - name: Descargar características del scraping
+      # ─── Descargar datos procesados de características ───
+      - name: Descargar características procesadas
         uses: actions/download-artifact@v4
         with:
           name: datos-caracteristicas
           path: ./
         continue-on-error: true
-        # Si scrape-caracteristicas falló, se usa fallback por permanencia
+        # Si consolidar-caracteristicas falló, el reporte usa fallback
 
       - name: Verificar archivos recibidos
         run: |
-          echo "=== Consolidado ==="
+          echo "=== Consolidado Patrimonio ==="
           find "BDD Final/resumen_diario/" -name "CONSOLIDADO_*.xlsx" -ls
           echo ""
           echo "=== Catalogo ==="
@@ -228,18 +320,17 @@ jobs:
             echo "✓ ENCONTRADO: data/caracteristicas/caracteristicas_fondos.xlsx"
             ls -la data/caracteristicas/caracteristicas_fondos.xlsx
           else
-            echo "✗ NO encontrado en data/caracteristicas/"
+            echo "✗ NO encontrado"
             echo "  Buscando en otras rutas..."
-            find . -name "caracteristicas_fondos.xlsx" 2>/dev/null || echo "  No encontrado en ninguna ruta"
+            find . -name "caracteristicas_fondos.xlsx" 2>/dev/null || echo "  No encontrado"
           fi
           echo ""
           echo "=== Clasificación CSV (fallback) ==="
           if [ -f "clasificacion_fondos_plazo.csv" ]; then
-            REVISAR=$(grep -c "REVISAR" clasificacion_fondos_plazo.csv || echo "0")
             TOTAL=$(wc -l < clasificacion_fondos_plazo.csv)
-            echo "clasificacion_fondos_plazo.csv: $((TOTAL - 1)) fondos, $REVISAR sin clasificar"
+            echo "✓ clasificacion_fondos_plazo.csv: $((TOTAL - 1)) fondos"
           else
-            echo "ADVERTENCIA: No se encontró clasificacion_fondos_plazo.csv"
+            echo "✗ No se encontró clasificacion_fondos_plazo.csv"
           fi
 
       - name: Generar reporte visual
