@@ -114,6 +114,7 @@ jobs:
             data/caracteristicas/caracteristicas_fondos.xlsx
             data/caracteristicas/.checkpoint_caract.json
             clasificacion_fondos_plazo.csv
+            BDD Final/debug/debug_catastro_*.html
           include-hidden-files: true
           retention-days: 30
 
