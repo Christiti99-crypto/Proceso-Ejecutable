@@ -279,18 +279,21 @@ def cargar_caracteristicas_xlsx() -> tuple:
                         perm_dias = pd_val
                 except (ValueError, TypeError):
                     pass
-            if perm_dias is None and col_perm_cant and col_perm_unidad:
+            if perm_dias is None and col_perm_cant:
                 try:
                     cant = float(ws.cell(row=r, column=col_perm_cant).value or 0)
-                    unidad = str(
-                        ws.cell(row=r, column=col_perm_unidad).value or ""
-                    ).strip().upper()
+                    unidad = ""
+                    if col_perm_unidad:
+                        unidad = str(
+                            ws.cell(row=r, column=col_perm_unidad).value or ""
+                        ).strip().upper()
                     if cant > 0:
                         if "AÑO" in unidad or "ANO" in unidad:
                             perm_dias = cant * 365
                         elif "MES" in unidad:
                             perm_dias = cant * 30
-                        elif "DIA" in unidad:
+                        else:
+                            # Sin unidad o unidad DIAS → cantidad = días
                             perm_dias = cant
                 except (ValueError, TypeError):
                     pass
@@ -305,7 +308,7 @@ def cargar_caracteristicas_xlsx() -> tuple:
                     tipo_fondo = str(v).strip().upper()
 
             # === CLASIFICACIÓN ===
-            # 1. Tipo fondo explícito
+            # 1. Tipo fondo explícito (COLECTIVO / COTIZADO)
             if "COLECTIVO" in tipo_fondo:
                 mapeo_cat[ruc] = "Fondo Colectivo"
                 n_clasificados += 1
@@ -315,7 +318,17 @@ def cargar_caracteristicas_xlsx() -> tuple:
                 n_clasificados += 1
                 continue
 
-            # 2. Categoría directa del portal SCVS (fuente de verdad)
+            # 2. Permanencia en días (fuente de verdad — la columna
+            #    "Categoría" del portal SCVS es INCORRECTA para
+            #    algunos fondos, e.g. ALIADO/VIVO 360d clasificados
+            #    como "> 361 días").
+            if perm_dias is not None and perm_dias > 0:
+                mapeo_cat[ruc] = _dias_a_categoria(perm_dias)
+                n_clasificados += 1
+                continue
+
+            # 3. Fallback: Categoría del portal SCVS (solo si no hay
+            #    dato numérico de permanencia)
             if col_cat:
                 cat_raw = str(
                     ws.cell(row=r, column=col_cat).value or ""
@@ -323,14 +336,8 @@ def cargar_caracteristicas_xlsx() -> tuple:
                 cat_std = MAPEO_CAT_SCVS.get(cat_raw)
                 if cat_std and cat_std in CATEGORIAS_PLAZO:
                     mapeo_cat[ruc] = cat_std
-                    n_clasificados += 1
+                    n_fallback += 1
                     continue
-
-            # 3. Fallback: permanencia calculada
-            if perm_dias is not None and perm_dias > 0:
-                mapeo_cat[ruc] = _dias_a_categoria(perm_dias)
-                n_fallback += 1
-                continue
 
             # 4. Fallback: nombre del fondo
             cat_nombre = _clasificar_por_nombre(nombre)
@@ -350,8 +357,8 @@ def cargar_caracteristicas_xlsx() -> tuple:
 
     log.info(
         f"  XLSX características: {n_fondos} fondos leídos, "
-        f"{n_clasificados} por categoría SCVS, "
-        f"{n_fallback} por fallback"
+        f"{n_clasificados} por permanencia/tipo, "
+        f"{n_fallback} por fallback (portal/nombre/default)"
     )
     log.info(f"  Nombres: {len(mapeo_nombre)}, "
              f"Permanencias: {len(mapeo_permanencia)}")
@@ -373,11 +380,11 @@ def _dias_a_categoria(dias) -> str:
         return CATEGORIA_DEFAULT  # permanencia 0 / INDEFINIDO → largo plazo
     if dias < 30:
         return "Menos de 30 días"
-    elif dias < 91:
+    elif dias < 90:
         return "30 a 90 días"
-    elif dias < 181:
+    elif dias < 180:
         return "90 a 180 días"
-    elif dias < 362:
+    elif dias < 360:
         return "180 a 361 días"
     else:
         return "Más de 361 días"
