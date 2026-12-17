@@ -68,10 +68,12 @@ jobs:
   # =====================================================
   # JOB 2: SCRAPE CARACTERÍSTICAS - Extraer permanencia
   #         mínima y datos de cada fondo via requests
-  #         (corre EN PARALELO con Job 1)
+  #         Espera a que Job 01 termine para no saturar el portal SCVS
   # =====================================================
   scrape-caracteristicas:
     name: "02 - Scrape Características"
+    needs: scrape
+    if: always() && needs.scrape.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 180
 
