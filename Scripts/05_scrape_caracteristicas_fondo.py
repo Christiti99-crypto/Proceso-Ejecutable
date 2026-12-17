@@ -925,6 +925,16 @@ def scrape_caracteristicas() -> list:
 
     session = crear_sesion()
 
+    # ── Escalonar acceso al portal ────────────────────────────────────
+    # Cuando este script corre EN PARALELO con 01_scrape_resumen_diario
+    # (ambos sin `needs:`), los dos golpean CATASTRO_URL al mismo tiempo.
+    # El portal devuelve una respuesta corta (~2124 chars) sin ViewState
+    # a una de las dos sesiones simultáneas.  Una espera inicial de
+    # 45-60 s garantiza que Job 01 ya obtuvo su ViewState antes de que
+    # este script haga su primer GET.
+    log.info("Espera inicial para escalonar con Job 01 (scrape resumen)...")
+    esperar(45, 15)  # 45-60 segundos de delay aleatorio
+
     # --- Navegar al listado ---
     nav = navegar_al_listado(session)
     url_listado = nav["url_listado"]
