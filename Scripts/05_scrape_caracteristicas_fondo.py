@@ -149,7 +149,10 @@ def _requiere_captcha(args: dict, xml: str) -> bool:
 _FACTOR_DIAS = {
     "DIA": 1, "DIAS": 1, "DÍA": 1, "DÍAS": 1,
     "SEMANA": 7, "SEMANAS": 7,
-    "MES": 30, "MESES": 30,
+    # MES: el portal SCVS almacena la cantidad YA en días cuando la
+    # unidad es MES (ej: Cant=30 + Unidad=MES → 30 días = 1 mes).
+    # NO se multiplica 30×30; el 30 ya representa los días.
+    "MES": 1, "MESES": 1,
     "AÑO": 365, "AÑOS": 365, "ANO": 365, "ANOS": 365,
 }
 
