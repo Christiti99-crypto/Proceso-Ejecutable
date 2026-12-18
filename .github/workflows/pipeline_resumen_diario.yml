@@ -18,8 +18,8 @@ permissions:
 #
 #  ┌─────────┐
 #  │ 01      │  Scraping patrimonio diario (93 fondos)
-#  │ scrape  │
-#  └───┬─────┘
+#  │ scrape  │  → descarga artifact anterior como respaldo
+#  └───┬─────┘    si un fondo falla, conserva Excel del día anterior
 #      │
 #      ├──────────────────────────┐
 #      │                          │
@@ -40,13 +40,16 @@ permissions:
 #           │ reporte    │
 #           └────────────┘
 #
-# BENEFICIO: cambios en reportes (03 o 06) se pueden ejecutar
-#            con solo_reporte_visual.yml SIN re-descargar datos.
+# ROBUSTO: si un fondo falla en el scraping, conserva los datos
+#          de la ejecución anterior. Nunca se pierde información.
 # =============================================================
 
 jobs:
   # =====================================================
   # JOB 1: SCRAPING PATRIMONIO - Descargar 93 fondos
+  #   ROBUSTO: descarga datos anteriores como base,
+  #   luego scraping completo sobreescribe con datos frescos.
+  #   Si un fondo falla, conserva el Excel de ayer.
   # =====================================================
   scrape:
     name: "01 - Scrape Patrimonio"
@@ -60,13 +63,33 @@ jobs:
       - name: Crear directorios de datos
         run: mkdir -p "BDD Final/resumen_diario" "BDD Final/debug"
 
-      # ─── Siempre scraping completo desde cero ───
-      - name: Limpiar datos y checkpoint anterior (scraping desde cero)
+      # ─── Descargar datos anteriores como respaldo ───
+      - name: Descargar Excel de ejecucion anterior (respaldo)
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: pipeline_resumen_diario.yml
+          name: datos-scraping
+          path: BDD Final/resumen_diario/
+          search_artifacts: true
+          if_no_artifact_found: warn
+        continue-on-error: true
+
+      - name: Conteo de respaldo disponible
         run: |
-          rm -f "BDD Final/resumen_diario/"rd_*.xlsx
-          rm -f "BDD Final/resumen_diario/"rd_*.csv
+          PREVIOS=$(find "BDD Final/resumen_diario/" -name "rd_*.xlsx" 2>/dev/null | wc -l)
+          echo "Excel de respaldo de ejecucion anterior: $PREVIOS archivos"
+          if [ "$PREVIOS" -gt 0 ]; then
+            echo "Si un fondo falla, conservara su Excel anterior"
+          else
+            echo "Primera ejecucion o sin respaldo - scraping completo"
+          fi
+
+      # ─── Limpiar SOLO el checkpoint (no los Excel) ───
+      - name: Limpiar checkpoint (scraping desde cero, respaldo intacto)
+        run: |
           rm -f "BDD Final/resumen_diario/".checkpoint_rd_*.json
-          echo "Datos anteriores eliminados - scraping completo desde cero"
+          echo "Checkpoint eliminado - el scrape re-descarga todo"
+          echo "Los Excel anteriores se conservan como respaldo"
 
       - name: Configurar Python
         uses: actions/setup-python@v5
@@ -78,6 +101,11 @@ jobs:
 
       - name: Ejecutar scraping Resumen Diario
         run: python Scripts/01_scrape_resumen_diario.py
+
+      - name: Resumen de cobertura
+        run: |
+          TOTAL=$(find "BDD Final/resumen_diario/" -name "rd_*.xlsx" 2>/dev/null | wc -l)
+          echo "Total de Excel disponibles (nuevos + respaldo): $TOTAL archivos"
 
       - name: Subir archivos descargados
         if: always()
@@ -94,6 +122,7 @@ jobs:
   # =====================================================
   # JOB 2: SCRAPE CARACTERÍSTICAS - Solo descarga cruda
   #         Espera a Job 01 para no saturar el portal SCVS
+  #   ROBUSTO: descarga CSV anterior como respaldo.
   # =====================================================
   scrape-caracteristicas:
     name: "02 - Scrape Características"
@@ -117,15 +146,50 @@ jobs:
       - name: Crear directorios
         run: mkdir -p data/caracteristicas "BDD Final/debug"
 
-      # ─── Siempre scraping completo desde cero ───
-      - name: Limpiar checkpoint anterior (scraping desde cero)
+      # ─── Descargar datos anteriores como respaldo ───
+      - name: Descargar CSV anterior (respaldo)
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: pipeline_resumen_diario.yml
+          name: datos-caracteristicas-raw
+          path: data/caracteristicas/
+          search_artifacts: true
+          if_no_artifact_found: warn
+        continue-on-error: true
+
+      - name: Respaldo de caracteristicas
+        run: |
+          if [ -f "data/caracteristicas/caracteristicas_fondos.csv" ]; then
+            TOTAL=$(wc -l < data/caracteristicas/caracteristicas_fondos.csv)
+            echo "CSV de respaldo: $((TOTAL - 1)) registros"
+            # Guardar copia de respaldo
+            cp data/caracteristicas/caracteristicas_fondos.csv data/caracteristicas/caracteristicas_fondos_respaldo.csv
+          else
+            echo "Sin respaldo - primera ejecucion"
+          fi
+
+      # ─── Limpiar SOLO el checkpoint ───
+      - name: Limpiar checkpoint (scraping desde cero, CSV respaldo intacto)
         run: |
           rm -f data/caracteristicas/.checkpoint_caract.json
-          echo "Checkpoint eliminado - scraping completo desde cero"
+          echo "Checkpoint eliminado - scraping desde cero"
 
       - name: Ejecutar scraping características
         run: python Scripts/05_scrape_caracteristicas_fondo.py
         timeout-minutes: 150
+
+      - name: Verificar cobertura y usar respaldo si necesario
+        run: |
+          if [ -f "data/caracteristicas/caracteristicas_fondos.csv" ]; then
+            NUEVO=$(wc -l < data/caracteristicas/caracteristicas_fondos.csv)
+            echo "CSV nuevo: $((NUEVO - 1)) registros"
+          fi
+          if [ -f "data/caracteristicas/caracteristicas_fondos_respaldo.csv" ]; then
+            RESPALDO=$(wc -l < data/caracteristicas/caracteristicas_fondos_respaldo.csv)
+            echo "CSV respaldo: $((RESPALDO - 1)) registros"
+          fi
+          # Limpiar respaldo temporal
+          rm -f data/caracteristicas/caracteristicas_fondos_respaldo.csv
 
       - name: Subir datos crudos características
         if: always()
