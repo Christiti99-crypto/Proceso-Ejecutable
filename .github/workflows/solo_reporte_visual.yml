@@ -8,8 +8,80 @@ permissions:
   contents: read
 
 jobs:
+  # ─────────────────────────────────────────────────────────────────
+  # JOB 1: Re-consolidar características (06)
+  # Descarga el CSV crudo del último scrape y regenera el XLSX
+  # con la clasificación actualizada — sin volver a descargar del portal.
+  # ─────────────────────────────────────────────────────────────────
+  consolidar-caracteristicas:
+    name: "Re-consolidar Características (06)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: pip install pandas openpyxl
+
+      - name: Crear directorio de datos
+        run: mkdir -p data/caracteristicas
+
+      - name: Descargar CSV crudo del ultimo scrape
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: pipeline_resumen_diario.yml
+          name: datos-caracteristicas-raw
+          path: data/caracteristicas/
+          search_artifacts: true
+
+      - name: Verificar CSV crudo recibido
+        run: |
+          echo "=== CSV crudo ==="
+          if [ -f "data/caracteristicas/caracteristicas_fondos.csv" ]; then
+            TOTAL=$(wc -l < data/caracteristicas/caracteristicas_fondos.csv)
+            echo "OK: caracteristicas_fondos.csv con $((TOTAL - 1)) registros"
+          else
+            echo "ERROR: CSV crudo no encontrado"
+            find data/caracteristicas/ -ls 2>/dev/null
+            exit 1
+          fi
+
+      - name: Ejecutar consolidacion (06)
+        run: python Scripts/06_consolidar_caracteristicas_fondos.py
+
+      - name: Verificar outputs generados
+        run: |
+          echo "=== XLSX generado ==="
+          ls -la data/caracteristicas/caracteristicas_fondos.xlsx
+          echo ""
+          echo "=== Clasificacion CSV ==="
+          if [ -f "clasificacion_fondos_plazo.csv" ]; then
+            head -5 clasificacion_fondos_plazo.csv
+          fi
+
+      - name: Subir caracteristicas consolidadas
+        uses: actions/upload-artifact@v4
+        with:
+          name: datos-caracteristicas
+          path: |
+            data/caracteristicas/caracteristicas_fondos.xlsx
+            clasificacion_fondos_plazo.csv
+          retention-days: 90
+
+  # ─────────────────────────────────────────────────────────────────
+  # JOB 2: Generar reporte visual (04)
+  # Espera a que el 06 termine y usa el XLSX recién generado.
+  # ─────────────────────────────────────────────────────────────────
   reporte:
-    name: "Reporte Visual (standalone)"
+    name: "Reporte Visual (04)"
+    needs: consolidar-caracteristicas
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -38,46 +110,33 @@ jobs:
           path: BDD Final/resumen_diario/
           search_artifacts: true
 
-      # --- NUEVO: Descargar XLSX de caracteristicas ---
-      # Fuente de verdad para clasificacion de fondos por plazo.
-      # Se busca del ultimo pipeline exitoso que haya generado
-      # el artifact datos-caracteristicas.
-      # -------------------------------------------------
-      - name: Descargar caracteristicas del ultimo pipeline exitoso
-        uses: dawidd6/action-download-artifact@v6
+      - name: Descargar caracteristicas recien consolidadas
+        uses: actions/download-artifact@v4
         with:
-          workflow: pipeline_resumen_diario.yml
           name: datos-caracteristicas
           path: ./
-          search_artifacts: true
-          if_no_artifact_found: warn
-        continue-on-error: true
+
+      - name: Mover XLSX a ruta esperada
+        run: |
+          # El XLSX puede quedar en raíz o en data/caracteristicas/
+          if [ -f "caracteristicas_fondos.xlsx" ] && [ ! -f "data/caracteristicas/caracteristicas_fondos.xlsx" ]; then
+            mv caracteristicas_fondos.xlsx data/caracteristicas/
+          fi
 
       - name: Verificar archivos recibidos
         run: |
           echo "=== Consolidado ==="
           find "BDD Final/resumen_diario/" -name "CONSOLIDADO_*.xlsx" -ls
           echo ""
-          echo "=== Catalogo ==="
-          find "BDD Final/resumen_diario/" -name "fondos_vigentes.csv" -ls
+          echo "=== Caracteristicas XLSX ==="
+          ls -la data/caracteristicas/caracteristicas_fondos.xlsx 2>/dev/null || echo "NO encontrado"
           echo ""
-          echo "=== Caracteristicas XLSX (fuente de verdad) ==="
-          if [ -f "data/caracteristicas/caracteristicas_fondos.xlsx" ]; then
-            echo "OK ENCONTRADO: data/caracteristicas/caracteristicas_fondos.xlsx"
-            ls -la data/caracteristicas/caracteristicas_fondos.xlsx
-          else
-            echo "X NO encontrado en data/caracteristicas/"
-            echo "  Buscando en otras rutas..."
-            find . -name "caracteristicas_fondos.xlsx" 2>/dev/null || echo "  No encontrado en ninguna ruta"
-          fi
-          echo ""
-          echo "=== Clasificacion CSV (fallback) ==="
+          echo "=== Clasificacion CSV ==="
           if [ -f "clasificacion_fondos_plazo.csv" ]; then
-            REVISAR=$(grep -c "REVISAR" clasificacion_fondos_plazo.csv || echo "0")
             TOTAL=$(wc -l < clasificacion_fondos_plazo.csv)
-            echo "clasificacion_fondos_plazo.csv: $((TOTAL - 1)) fondos, $REVISAR sin clasificar"
+            echo "clasificacion_fondos_plazo.csv: $((TOTAL - 1)) fondos"
           else
-            echo "No se encontro clasificacion_fondos_plazo.csv (se usara fallback)"
+            echo "No encontrado (se usara fallback interno)"
           fi
 
       - name: Generar reporte visual
