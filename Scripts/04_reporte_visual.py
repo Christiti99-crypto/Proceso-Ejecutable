@@ -1954,6 +1954,146 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
         return r
 
     row = _write_market_share_matrix(row)
+    row += 1
+
+    # --- Matriz 6: Variación Diaria del Market Share ---
+    def _write_ms_variation_matrix(row_start):
+        """Escribir variación diaria del Market Share (pp = puntos porcentuales).
+        Compara el % de participación actual vs el día anterior."""
+        if pat_prev_c is None:
+            return row_start
+        r = row_start
+
+        pfr = fecha_prev.strftime('%d/%m/%Y') if fecha_prev else ""
+
+        # Calcular market share del día anterior
+        # Total mercado día anterior
+        total_prev = 0.0
+        for adm in admins_orden:
+            for cat in CATEGORIAS_PLAZO:
+                total_prev += _get_cat_val(pat_prev_c, adm, cat)
+
+        # Sub-título
+        fmt_msv_t = workbook.add_format({"bold": True, "font_size": 11,
+            "font_color": AO, "valign": "vcenter", "font_name": _FN})
+        ws.merge_range(r, 0, r, n_adm+1,
+                       f"Variación Diaria Market Share ({frs} vs {pfr})",
+                       fmt_msv_t)
+        r += 1
+
+        # Header
+        _MH = AO
+        fmt_mvh = workbook.add_format({"bold": True, "font_size": 7,
+            "font_color": "#FFFFFF", "bg_color": _MH, "align": "center",
+            "valign": "vcenter", "text_wrap": True, "rotation": 90,
+            "bottom": 1, "bottom_color": _MH, "font_name": _FN})
+        fmt_mvh_l = workbook.add_format({"bold": True, "font_size": 8,
+            "font_color": "#FFFFFF", "bg_color": _MH, "align": "left",
+            "valign": "vcenter", "bottom": 1, "bottom_color": _MH,
+            "font_name": _FN})
+        fmt_mvh_t = workbook.add_format({"bold": True, "font_size": 8,
+            "font_color": "#FFFFFF", "bg_color": _MH, "align": "center",
+            "valign": "vcenter", "bottom": 1, "bottom_color": _MH,
+            "font_name": _FN})
+
+        ws.write(r, 0, "Categoría", fmt_mvh_l)
+        for j, adm in enumerate(admins_orden):
+            ws.write(r, j+1, adm, fmt_mvh)
+        ws.write(r, n_adm+1, "TOTAL", fmt_mvh_t)
+        ws.set_row(r, 60)
+        r += 1
+
+        # Formato de categoría
+        fmt_mvcat = workbook.add_format({"font_size": 8, "bold": True,
+            "font_color": AO, "bg_color": BL, "align": "left",
+            "valign": "vcenter", "bottom": 1, "bottom_color": "#E4E7EC",
+            "font_name": _FN})
+
+        # pp = puntos porcentuales: formato "+0.00 pp;-0.00 pp;0.00 pp"
+        _PP_FMT = '+0.00"pp";-0.00"pp";0.00"pp"'
+
+        for ci, cat in enumerate(CATEGORIAS_PLAZO):
+            alt_bg = "#F5F5F5" if ci % 2 == 1 else BL
+            ws.set_row(r, 18)
+            ws.write(r, 0, cat, fmt_mvcat)
+
+            # Total categoría actual y previa
+            total_cat_ref = 0.0
+            total_cat_prev = 0.0
+            vals_ref = []
+            vals_prev = []
+            for adm in admins_orden:
+                vr = _get_cat_val(_pac_ref_idx, adm, cat)
+                vp = _get_cat_val(pat_prev_c, adm, cat)
+                vals_ref.append(vr)
+                vals_prev.append(vp)
+                total_cat_ref += vr
+                total_cat_prev += vp
+
+            total_var_cat = 0.0
+            for j, (adm, vr, vp) in enumerate(
+                    zip(admins_orden, vals_ref, vals_prev)):
+                pct_ref = vr / total_cat_ref if total_cat_ref > 0 else 0.0
+                pct_prev = vp / total_cat_prev if total_cat_prev > 0 else 0.0
+                # Variación en puntos porcentuales (×100 para display)
+                delta_pp = (pct_ref - pct_prev) * 100
+                total_var_cat += delta_pp
+
+                is_fv = adm == ADMIN_PRINCIPAL
+                fc = VK if delta_pp > 0 else (RK if delta_pp < 0 else "#9E9E9E")
+
+                if is_fv:
+                    cf = workbook.add_format({"font_size": 7, "bold": True,
+                        "font_color": _FV_FC if delta_pp == 0 else
+                                      ("#1B5E20" if delta_pp > 0 else "#B71C1C"),
+                        "bg_color": _FV_BG,
+                        "align": "center", "valign": "vcenter",
+                        "num_format": _PP_FMT,
+                        "bottom": 1, "bottom_color": "#E4E7EC",
+                        "font_name": _FN})
+                else:
+                    cf = workbook.add_format({"font_size": 7,
+                        "font_color": fc, "bg_color": alt_bg,
+                        "align": "center", "valign": "vcenter",
+                        "num_format": _PP_FMT,
+                        "bottom": 1, "bottom_color": "#E4E7EC",
+                        "font_name": _FN})
+                ws.write_number(r, j+1, delta_pp, cf)
+
+            # Total fila (debe sumar ~0 pp)
+            fmt_mvt_r = workbook.add_format({"font_size": 8, "bold": True,
+                "font_name": _FN, "font_color": AO, "bg_color": "#F5F5F5",
+                "align": "center", "valign": "vcenter",
+                "num_format": _PP_FMT,
+                "bottom": 1, "bottom_color": "#E4E7EC"})
+            ws.write_number(r, n_adm+1, total_var_cat, fmt_mvt_r)
+            r += 1
+
+        # TOTAL row: variación del market share global
+        ws.set_row(r, 20)
+        ws.write(r, 0, "TOTAL", ftl)
+        fmt_mvt_g = workbook.add_format({"font_size": 10, "bold": True,
+            "font_color": "#FFFFFF", "bg_color": _HBG,
+            "align": "center", "valign": "vcenter",
+            "num_format": _PP_FMT,
+            "top": 2, "top_color": _HBG, "bottom": 2, "bottom_color": _HBG,
+            "font_name": _FN})
+        for j, adm in enumerate(admins_orden):
+            total_ref_adm = 0.0
+            total_prev_adm = 0.0
+            for cat in CATEGORIAS_PLAZO:
+                total_ref_adm += _get_cat_val(_pac_ref_idx, adm, cat)
+                total_prev_adm += _get_cat_val(pat_prev_c, adm, cat)
+            pct_ref_g = total_ref_adm / total_mercado if total_mercado > 0 else 0
+            pct_prev_g = (total_prev_adm / total_prev
+                          if total_prev > 0 else 0)
+            delta_g = (pct_ref_g - pct_prev_g) * 100
+            ws.write_number(r, j+1, delta_g, fmt_mvt_g)
+        ws.write_number(r, n_adm+1, 0.0, fmt_mvt_g)
+        r += 1
+        return r
+
+    row = _write_ms_variation_matrix(row)
 
     # === COLUMNAS ===
     ws.set_column(0, 0, 22)
