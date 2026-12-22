@@ -14,7 +14,7 @@ SALIDA:
     * Hoja "Patrimonio Total" — Admin → 7 Categorías → Fondos
     * Hoja "Num Participes"  — ídem
     * Hoja "Resumen Ejecutivo" — KPIs + Market Share + Composición +
-      Variación Día/Mes/Año + Matriz Categoría × Admin
+      Variación Día/Mes/Año + Matriz Categoría × Admin + Market Share Matrix
     * Hoja "INFO"
 
 CLASIFICACIÓN:
@@ -1856,6 +1856,104 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
         afr = fecha_anio_ant.strftime('%d/%m/%Y') if fecha_anio_ant else ""
         row = _write_matrix(row,
             f"Variación Anual ({frs} vs {afr})", pat_anio_c, True)
+        row += 1
+
+    # --- Matriz 5: Market Share (% Participación por Categoría) ---
+    def _write_market_share_matrix(row_start):
+        """Escribir matriz de Market Share: % que cada admin tiene en cada categoría."""
+        r = row_start
+        # Sub-título
+        fmt_ms_t = workbook.add_format({"bold": True, "font_size": 11,
+            "font_color": AO, "valign": "vcenter", "font_name": _FN})
+        ws.merge_range(r, 0, r, n_adm+1,
+                       f"Market Share por Categoría ({frs})", fmt_ms_t)
+        r += 1
+
+        # Header: Categoría | Admin1 | Admin2 | ... | TOTAL
+        _MH = AO
+        fmt_msh = workbook.add_format({"bold": True, "font_size": 7,
+            "font_color": "#FFFFFF", "bg_color": _MH, "align": "center",
+            "valign": "vcenter", "text_wrap": True, "rotation": 90,
+            "bottom": 1, "bottom_color": _MH, "font_name": _FN})
+        fmt_msh_l = workbook.add_format({"bold": True, "font_size": 8,
+            "font_color": "#FFFFFF", "bg_color": _MH, "align": "left",
+            "valign": "vcenter", "bottom": 1, "bottom_color": _MH,
+            "font_name": _FN})
+        fmt_msh_t = workbook.add_format({"bold": True, "font_size": 8,
+            "font_color": "#FFFFFF", "bg_color": _MH, "align": "center",
+            "valign": "vcenter", "bottom": 1, "bottom_color": _MH,
+            "font_name": _FN})
+
+        ws.write(r, 0, "Categoría", fmt_msh_l)
+        for j, adm in enumerate(admins_orden):
+            ws.write(r, j+1, adm, fmt_msh)
+        ws.write(r, n_adm+1, "TOTAL", fmt_msh_t)
+        ws.set_row(r, 60)
+        r += 1
+
+        # Formato de categoría (label izquierdo)
+        fmt_ms_cat = workbook.add_format({"font_size": 8, "bold": True,
+            "font_color": AO, "bg_color": BL, "align": "left",
+            "valign": "vcenter", "bottom": 1, "bottom_color": "#E4E7EC",
+            "font_name": _FN})
+
+        # Rows: cada categoría → % que cada admin tiene del total de esa categoría
+        for ci, cat in enumerate(CATEGORIAS_PLAZO):
+            alt_bg = "#F5F5F5" if ci % 2 == 1 else BL
+            ws.set_row(r, 18)
+            ws.write(r, 0, cat, fmt_ms_cat)
+
+            # Total de patrimonio en esta categoría (suma todas las admins)
+            total_cat = 0.0
+            vals_adm = []
+            for adm in admins_orden:
+                v = _get_cat_val(_pac_ref_idx, adm, cat)
+                vals_adm.append(v)
+                total_cat += v
+
+            for j, (adm, val) in enumerate(zip(admins_orden, vals_adm)):
+                pct = val / total_cat if total_cat > 0 else 0.0
+                is_fv = adm == ADMIN_PRINCIPAL
+
+                if is_fv:
+                    cf = workbook.add_format({"font_size": 7, "bold": True,
+                        "font_color": _FV_FC, "bg_color": _FV_BG,
+                        "align": "center", "valign": "vcenter",
+                        "num_format": "0.0%",
+                        "bottom": 1, "bottom_color": "#E4E7EC",
+                        "font_name": _FN})
+                else:
+                    cf = workbook.add_format({"font_size": 7,
+                        "font_color": GT, "bg_color": alt_bg,
+                        "align": "center", "valign": "vcenter",
+                        "num_format": "0.0%",
+                        "bottom": 1, "bottom_color": "#E4E7EC",
+                        "font_name": _FN})
+                ws.write_number(r, j+1, pct, cf)
+
+            # Total fila = 100% (si hay datos)
+            fmt_ms_tot_r = workbook.add_format({"font_size": 8, "bold": True,
+                "font_name": _FN, "font_color": AO, "bg_color": "#F5F5F5",
+                "align": "center", "valign": "vcenter",
+                "num_format": "0.0%", "bottom": 1, "bottom_color": "#E4E7EC"})
+            ws.write_number(r, n_adm+1, 1.0 if total_cat > 0 else 0.0,
+                            fmt_ms_tot_r)
+            r += 1
+
+        # TOTAL row: % de cada admin sobre el total del mercado
+        ws.set_row(r, 20)
+        ws.write(r, 0, "TOTAL", ftl)
+        for j, adm in enumerate(admins_orden):
+            total_adm = 0.0
+            for cat in CATEGORIAS_PLAZO:
+                total_adm += _get_cat_val(_pac_ref_idx, adm, cat)
+            pct_adm = total_adm / total_mercado if total_mercado > 0 else 0.0
+            ws.write_number(r, j+1, pct_adm, ftp)
+        ws.write_number(r, n_adm+1, 1.0, ftp)
+        r += 1
+        return r
+
+    row = _write_market_share_matrix(row)
 
     # === COLUMNAS ===
     ws.set_column(0, 0, 22)
@@ -1864,7 +1962,7 @@ def generar_hoja_resumen(writer, df_all, mapeo_caract,
     ws.outline_settings(True, False, False, False)
     ws.hide_gridlines(2)
     ws.set_landscape(); ws.set_paper(9); ws.fit_to_pages(1, 0)
-    log.info("  Resumen Ejecutivo creado (con matrices Categoría×Admin)")
+    log.info("  Resumen Ejecutivo creado (matrices Categoría×Admin + Market Share)")
 
 
 # ===========================================================================
