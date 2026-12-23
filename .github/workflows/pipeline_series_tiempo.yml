@@ -1,0 +1,159 @@
+name: "Pipeline Series de Tiempo"
+
+on:
+  workflow_dispatch:
+
+# Permiso para descargar artifacts del pipeline principal
+permissions:
+  actions: read
+  contents: read
+
+# =============================================================
+# PIPELINE INDEPENDIENTE: Series de Tiempo
+# =============================================================
+#
+#   Descarga los artifacts del pipeline principal
+#   (datos-consolidado + datos-caracteristicas) y genera
+#   el dataset de series de tiempo en formato panel data.
+#
+#   Ejecución manual — no modifica el pipeline principal.
+#
+#   ┌─────────────────────────────────┐
+#   │  Descargar artifacts existentes │
+#   │  (consolidado + características)│
+#   └───────────────┬─────────────────┘
+#                   │
+#           ┌───────▼────────┐
+#           │ 07             │
+#           │ series-tiempo  │  → .parquet + .csv + metadata
+#           └────────────────┘
+#
+# SALIDAS:
+#   - series_tiempo_fondos.parquet  (R: arrow::read_parquet)
+#   - series_tiempo_fondos.csv      (fallback universal)
+#   - metadata_fondos.csv           (catálogo estático de fondos)
+# =============================================================
+
+jobs:
+  series-tiempo:
+    name: "07 - Preparar Series de Tiempo"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: |
+          pip install -r requirements.txt
+          pip install openpyxl pyarrow
+
+      - name: Crear directorios de datos
+        run: mkdir -p "BDD Final/resumen_diario" data/caracteristicas
+
+      # ─── Descargar consolidado del último pipeline exitoso ───
+      - name: Descargar consolidado patrimonio
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: pipeline_resumen_diario.yml
+          name: datos-consolidado
+          path: BDD Final/resumen_diario/
+          search_artifacts: true
+
+      - name: Verificar consolidado
+        run: |
+          echo "=== Consolidado Patrimonio ==="
+          find "BDD Final/resumen_diario/" -name "CONSOLIDADO_*.xlsx" -ls
+          echo ""
+          echo "=== Catálogo ==="
+          if [ -f "BDD Final/resumen_diario/fondos_vigentes.csv" ]; then
+            TOTAL=$(wc -l < "BDD Final/resumen_diario/fondos_vigentes.csv")
+            echo "✓ fondos_vigentes.csv: $((TOTAL - 1)) fondos"
+          else
+            echo "✗ fondos_vigentes.csv NO encontrado"
+          fi
+
+      # ─── Descargar características para clasificación ───
+      - name: Descargar características procesadas
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: pipeline_resumen_diario.yml
+          name: datos-caracteristicas
+          path: ./
+          search_artifacts: true
+          if_no_artifact_found: warn
+        continue-on-error: true
+
+      - name: Mover XLSX de características a ruta esperada
+        run: |
+          if [ -f "data/caracteristicas/caracteristicas_fondos.xlsx" ]; then
+            echo "✓ XLSX ya en ruta correcta"
+          elif [ -f "caracteristicas_fondos.xlsx" ]; then
+            mv caracteristicas_fondos.xlsx data/caracteristicas/
+            echo "✓ XLSX movido a data/caracteristicas/"
+          else
+            echo "⚠ XLSX de características no encontrado"
+            echo "  Se usará clasificación por defecto"
+          fi
+          echo ""
+          echo "=== Clasificación CSV ==="
+          if [ -f "clasificacion_fondos_plazo.csv" ]; then
+            TOTAL=$(wc -l < clasificacion_fondos_plazo.csv)
+            echo "✓ clasificacion_fondos_plazo.csv: $((TOTAL - 1)) fondos"
+          else
+            echo "  No encontrado (fallback interno)"
+          fi
+
+      # ─── Ejecutar script 07 ───
+      - name: Generar panel data series de tiempo
+        run: python Scripts/07_preparar_series_tiempo.py
+
+      # ─── Verificar salidas ───
+      - name: Verificar salidas generadas
+        run: |
+          echo "========================================"
+          echo "  DATASET DE SERIES DE TIEMPO"
+          echo "========================================"
+          echo ""
+          echo "=== Parquet ==="
+          if [ -f "BDD Final/resumen_diario/series_tiempo_fondos.parquet" ]; then
+            SIZE=$(du -h "BDD Final/resumen_diario/series_tiempo_fondos.parquet" | cut -f1)
+            echo "✓ series_tiempo_fondos.parquet ($SIZE)"
+          else
+            echo "✗ Parquet no generado"
+          fi
+          echo ""
+          echo "=== CSV ==="
+          if [ -f "BDD Final/resumen_diario/series_tiempo_fondos.csv" ]; then
+            LINES=$(wc -l < "BDD Final/resumen_diario/series_tiempo_fondos.csv")
+            SIZE=$(du -h "BDD Final/resumen_diario/series_tiempo_fondos.csv" | cut -f1)
+            echo "✓ series_tiempo_fondos.csv: $((LINES - 1)) filas ($SIZE)"
+          else
+            echo "✗ CSV no generado"
+          fi
+          echo ""
+          echo "=== Metadata ==="
+          if [ -f "BDD Final/resumen_diario/metadata_fondos.csv" ]; then
+            FONDOS=$(wc -l < "BDD Final/resumen_diario/metadata_fondos.csv")
+            echo "✓ metadata_fondos.csv: $((FONDOS - 1)) fondos"
+          else
+            echo "✗ Metadata no generado"
+          fi
+
+      # ─── Subir artifact ───
+      - name: Subir dataset series de tiempo
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: datos-series-tiempo
+          path: |
+            BDD Final/resumen_diario/series_tiempo_fondos.parquet
+            BDD Final/resumen_diario/series_tiempo_fondos.csv
+            BDD Final/resumen_diario/metadata_fondos.csv
+          retention-days: 30
