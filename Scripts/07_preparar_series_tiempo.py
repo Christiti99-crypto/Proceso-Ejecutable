@@ -288,8 +288,10 @@ def leer_hoja_consolidado(ruta: Path, nombre_hoja: str) -> pd.DataFrame | None:
             break
 
     if header_row is None:
+        log.info(f"  Hoja '{nombre_hoja}': sin fila header detectada")
         return None
 
+    log.info(f"  Hoja '{nombre_hoja}': header en fila {header_row}")
     df = pd.read_excel(ruta, sheet_name=nombre_hoja, header=header_row,
                        engine="openpyxl")
     df.columns = [str(c).strip() for c in df.columns]
@@ -303,6 +305,12 @@ def leer_hoja_consolidado(ruta: Path, nombre_hoja: str) -> pd.DataFrame | None:
 
 def cargar_caracteristicas_xlsx() -> tuple:
     """Cargar clasificación desde el XLSX de características (script 05/06).
+
+    El XLSX tiene una pestaña por administradora. Cada pestaña tiene
+    header en fila ~4 con columnas: Fondo, Tipo, Categoría, ..., RUC.
+
+    Usa openpyxl directo (igual que script 04) porque el header no está
+    en fila 0 y pandas no lo detecta bien.
 
     Retorna (mapeo_ruc_cat, mapeo_ruc_nombre, mapeo_ruc_perm).
     """
@@ -327,59 +335,82 @@ def cargar_caracteristicas_xlsx() -> tuple:
 
     log.info(f"  Leyendo características: {xlsx_path.name}")
     try:
-        xls = pd.ExcelFile(xlsx_path, engine="openpyxl")
+        import openpyxl
+        wb = openpyxl.load_workbook(xlsx_path, data_only=True, read_only=True)
     except Exception as e:
         log.warning(f"  Error abriendo XLSX características: {e}")
         return mapeo_cat, mapeo_nombre, mapeo_perm
 
-    for sheet in xls.sheet_names:
-        if sheet.upper() in ("RESUMEN", "INFO", "METADATA"):
-            continue
-        try:
-            df = pd.read_excel(xls, sheet_name=sheet, dtype=str)
-        except Exception:
+    hojas_skip = {"RESUMEN", "TEMPLATE", "INSTRUCCIONES", "INFO", "METADATA"}
+    n_fondos = 0
+
+    for sheet_name in wb.sheetnames:
+        if sheet_name.upper() in hojas_skip:
             continue
 
-        col_ruc = None
-        col_nombre = None
+        ws = wb[sheet_name]
+        # Buscar fila de header (contiene "Fondo" en columna A)
+        header_row = None
+        for r in range(1, min(10, ws.max_row + 1)):
+            val = ws.cell(row=r, column=1).value
+            if val and str(val).strip().lower() == "fondo":
+                header_row = r
+                break
+        if header_row is None:
+            continue
+
+        # Mapear columnas por nombre
+        col_map = {}
+        for c in range(1, ws.max_column + 1):
+            val = ws.cell(row=header_row, column=c).value
+            if val:
+                col_map[str(val).strip().lower().replace("\n", " ")] = c
+
+        col_fondo = col_map.get("fondo")
+        col_ruc = col_map.get("ruc")
+        col_tipo = col_map.get("tipo")
+
+        # Buscar columnas de permanencia
         col_perm_dias = None
         col_perm_cant = None
-        col_perm_unid = None
-        col_tipo = None
-
-        for c in df.columns:
-            cl = c.lower().strip()
-            if cl == "ruc" or cl == "ruc_fondo":
-                col_ruc = c
-            elif "nombre" in cl and "fondo" in cl:
-                col_nombre = c
-            elif cl in ("perm.(días)", "perm_dias", "permanencia_dias"):
-                col_perm_dias = c
-            elif cl in ("perm.(cant.)", "perm_cant", "permanencia_cant"):
-                col_perm_cant = c
-            elif cl in ("perm.(unidad)", "perm_unidad", "permanencia_unidad"):
-                col_perm_unid = c
-            elif cl in ("tipo", "tipo_fondo"):
-                col_tipo = c
+        col_perm_unidad = None
+        for k, v in col_map.items():
+            kl = k.lower()
+            if "perm" in kl and ("día" in kl or "dia" in kl):
+                col_perm_dias = v
+            elif "perm" in kl and "cant" in kl:
+                col_perm_cant = v
+            elif "perm" in kl and "unidad" in kl:
+                col_perm_unidad = v
 
         if col_ruc is None:
             continue
 
-        for _, row in df.iterrows():
-            ruc = str(row.get(col_ruc, "")).strip()
-            if not ruc or ruc == "nan":
+        # Leer cada fondo
+        for r in range(header_row + 1, ws.max_row + 1):
+            ruc_val = ws.cell(row=r, column=col_ruc).value
+            if not ruc_val:
+                continue
+            ruc = str(ruc_val).strip()
+            if ruc.endswith(".0"):
+                ruc = ruc[:-2]
+            if not ruc or ruc.lower() in ("none", "nan", "ruc"):
                 continue
 
-            # Nombre
-            if col_nombre:
-                nombre = str(row.get(col_nombre, "")).strip()
-                if nombre and nombre != "nan":
-                    mapeo_nombre[ruc] = _nombre_corto_fondo(nombre)
+            n_fondos += 1
 
-            # Tipo de fondo (cotizado / colectivo)
+            # Nombre
+            if col_fondo:
+                v = ws.cell(row=r, column=col_fondo).value
+                if v:
+                    mapeo_nombre[ruc] = _nombre_corto_fondo(str(v).strip())
+
+            # Tipo de fondo
             tipo_val = ""
             if col_tipo:
-                tipo_val = str(row.get(col_tipo, "")).upper().strip()
+                v = ws.cell(row=r, column=col_tipo).value
+                if v:
+                    tipo_val = str(v).upper().strip()
 
             if "COTIZADO" in tipo_val:
                 mapeo_cat[ruc] = "Fondo Cotizado"
@@ -389,41 +420,52 @@ def cargar_caracteristicas_xlsx() -> tuple:
                 continue
 
             # Permanencia → días
-            dias = None
+            perm_dias = None
 
             # Prioridad 1: Perm.(Días) directo
             if col_perm_dias:
                 try:
-                    d = float(str(row.get(col_perm_dias, "")).strip())
-                    if d > 0:
-                        dias = d
+                    pd_val = float(
+                        ws.cell(row=r, column=col_perm_dias).value or 0)
+                    if pd_val > 0:
+                        perm_dias = pd_val
                 except (ValueError, TypeError):
                     pass
 
             # Prioridad 2: Perm.(Cant.) × factor
-            if dias is None and col_perm_cant:
+            if perm_dias is None and col_perm_cant:
                 try:
-                    cant = float(str(row.get(col_perm_cant, "")).strip())
+                    cant = float(
+                        ws.cell(row=r, column=col_perm_cant).value or 0)
+                    unidad = ""
+                    if col_perm_unidad:
+                        unidad = str(
+                            ws.cell(row=r, column=col_perm_unidad).value or ""
+                        ).strip().upper()
                     if cant > 0:
-                        unidad = "DIA"
-                        if col_perm_unid:
-                            u = str(row.get(col_perm_unid, "")).upper().strip()
-                            if u and u != "NAN":
-                                unidad = u
-                        factor = _FACTOR_DIAS.get(unidad, 1)
-                        dias = cant * factor
+                        if "AÑO" in unidad or "ANO" in unidad:
+                            perm_dias = cant * 365
+                        elif "SEMANA" in unidad:
+                            perm_dias = cant * 7
+                        else:
+                            # MES y DIA: Cant. ya es días en el portal
+                            perm_dias = cant
                 except (ValueError, TypeError):
                     pass
 
-            if dias is not None:
-                mapeo_perm[ruc] = dias
-                mapeo_cat[ruc] = _clasificar_por_dias(dias)
+            if perm_dias is not None and perm_dias > 0:
+                mapeo_perm[ruc] = perm_dias
+                mapeo_cat[ruc] = _clasificar_por_dias(perm_dias)
             else:
-                # Permanencia 0 o no encontrada → largo plazo
                 mapeo_cat[ruc] = CATEGORIA_DEFAULT
 
-    n = len(mapeo_cat)
-    log.info(f"  Características: {n} fondos clasificados")
+    try:
+        wb.close()
+    except Exception:
+        pass
+
+    log.info(f"  Características: {n_fondos} fondos leídos, "
+             f"{len(mapeo_cat)} clasificados")
     return mapeo_cat, mapeo_nombre, mapeo_perm
 
 
@@ -555,10 +597,43 @@ def construir_panel_data() -> pd.DataFrame | None:
             continue
 
         log.info(f"  Hoja '{hoja}': {len(df)} filas, "
-                 f"patrimonio='{col_pat}', participes='{col_par}'")
+                 f"patrimonio='{col_pat}', participes='{col_par}', "
+                 f"cols: {list(df.columns)}")
 
-        # RUC
-        df["RUC"] = df["ARCHIVO_ORIGEN"].apply(extraer_ruc_de_archivo)
+        # RUC — búsqueda dinámica de la columna
+        col_archivo = None
+        col_ruc_directo = None
+        for c in df.columns:
+            cl = c.lower().strip()
+            if "archivo" in cl and "origen" in cl:
+                col_archivo = c
+            elif cl == "archivo_origen":
+                col_archivo = c
+            elif cl == "ruc" or cl == "ruc_fondo":
+                col_ruc_directo = c
+
+        if col_archivo:
+            df["RUC"] = (df[col_archivo].astype(str)
+                         .apply(extraer_ruc_de_archivo))
+            log.info(f"  Hoja '{hoja}': RUC extraído de '{col_archivo}'")
+        elif col_ruc_directo:
+            df["RUC"] = df[col_ruc_directo].astype(str).str.strip()
+            log.info(f"  Hoja '{hoja}': RUC directo de '{col_ruc_directo}'")
+        else:
+            # Fallback: buscar columna con valores tipo RUC (13 dígitos)
+            col_ruc_guess = None
+            for c in df.columns:
+                sample = df[c].dropna().head(10).astype(str)
+                if sample.str.match(r"^\d{10,13}$").sum() >= 3:
+                    col_ruc_guess = c
+                    break
+            if col_ruc_guess:
+                df["RUC"] = df[col_ruc_guess].astype(str).str.strip()
+                log.info(f"  Hoja '{hoja}': RUC inferido de '{col_ruc_guess}'")
+            else:
+                log.warning(f"  Hoja '{hoja}': SIN columna ARCHIVO_ORIGEN ni "
+                            f"RUC → omitida")
+                continue
 
         # Merge con catálogo
         if catalogo is not None and "ruc" in catalogo.columns:
