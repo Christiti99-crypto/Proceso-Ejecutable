@@ -148,6 +148,8 @@ def extraer_ruc_de_archivo(nombre_archivo: str) -> str:
     if not isinstance(nombre_archivo, str) or not nombre_archivo.strip():
         return ""
     name = nombre_archivo.strip()
+    if name.lower() in ("nan", "none", ""):
+        return ""
     for ext in (".xlsx", ".csv", ".xls"):
         if name.lower().endswith(ext):
             name = name[: -len(ext)]
@@ -601,26 +603,56 @@ def construir_panel_data() -> pd.DataFrame | None:
                  f"cols: {list(df.columns)}")
 
         # RUC — búsqueda dinámica de la columna
+        # El consolidado NO tiene columna "ARCHIVO_ORIGEN": la primera
+        # columna se nombra con el primer archivo (ej: rd_0993373009001.xlsx)
+        # y sus valores son los nombres de archivo de cada fondo.
+        import re as _re
         col_archivo = None
         col_ruc_directo = None
+        _pat_rd = _re.compile(r"^rd_\d+\.xlsx$", _re.IGNORECASE)
+
         for c in df.columns:
             cl = c.lower().strip()
+            # 1. Columna explícita ARCHIVO_ORIGEN
             if "archivo" in cl and "origen" in cl:
                 col_archivo = c
-            elif cl == "archivo_origen":
+                break
+            if cl == "archivo_origen":
                 col_archivo = c
-            elif cl == "ruc" or cl == "ruc_fondo":
-                col_ruc_directo = c
+                break
+            # 2. Columna cuyo NOMBRE es un archivo rd_*.xlsx
+            #    (el consolidado nombra la columna con el 1er archivo)
+            if _pat_rd.match(c.strip()):
+                col_archivo = c
+                break
+        # 3. Si no encontró archivo, buscar RUC directo
+        if col_archivo is None:
+            for c in df.columns:
+                cl = c.lower().strip()
+                if cl in ("ruc", "ruc_fondo"):
+                    col_ruc_directo = c
+                    break
+
+        # 4. Si ninguna por nombre, buscar por VALORES rd_*.xlsx
+        if col_archivo is None and col_ruc_directo is None:
+            for c in df.columns:
+                sample = df[c].dropna().head(10).astype(str)
+                if sample.str.match(r"^rd_\d+\.xlsx$",
+                                    case=False).sum() >= 3:
+                    col_archivo = c
+                    break
 
         if col_archivo:
             df["RUC"] = (df[col_archivo].astype(str)
                          .apply(extraer_ruc_de_archivo))
-            log.info(f"  Hoja '{hoja}': RUC extraído de '{col_archivo}'")
+            log.info(f"  Hoja '{hoja}': RUC extraído de col "
+                     f"'{col_archivo}'")
         elif col_ruc_directo:
             df["RUC"] = df[col_ruc_directo].astype(str).str.strip()
-            log.info(f"  Hoja '{hoja}': RUC directo de '{col_ruc_directo}'")
+            log.info(f"  Hoja '{hoja}': RUC directo de "
+                     f"'{col_ruc_directo}'")
         else:
-            # Fallback: buscar columna con valores tipo RUC (13 dígitos)
+            # 5. Fallback: columna con valores tipo RUC (13 dígitos)
             col_ruc_guess = None
             for c in df.columns:
                 sample = df[c].dropna().head(10).astype(str)
@@ -628,11 +660,13 @@ def construir_panel_data() -> pd.DataFrame | None:
                     col_ruc_guess = c
                     break
             if col_ruc_guess:
-                df["RUC"] = df[col_ruc_guess].astype(str).str.strip()
-                log.info(f"  Hoja '{hoja}': RUC inferido de '{col_ruc_guess}'")
+                df["RUC"] = (df[col_ruc_guess].astype(str)
+                             .str.strip())
+                log.info(f"  Hoja '{hoja}': RUC inferido de "
+                         f"'{col_ruc_guess}'")
             else:
-                log.warning(f"  Hoja '{hoja}': SIN columna ARCHIVO_ORIGEN ni "
-                            f"RUC → omitida")
+                log.warning(f"  Hoja '{hoja}': SIN columna de archivo "
+                            f"ni RUC → omitida")
                 continue
 
         # Merge con catálogo
